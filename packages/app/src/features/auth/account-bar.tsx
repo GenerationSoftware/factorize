@@ -5,7 +5,7 @@ import { ThemeToggle } from "../../shared/theme";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "factorize-api-client";
-import { messageOf, refreshIdentity, sessionQuery } from "./session";
+import { clearSignedOutIdentity, messageOf, sessionQuery } from "./session";
 import { triggerQuery, triggersQuery } from "../triggers/queries";
 import { ResourceSwitcher } from "../../shared/resource-switcher";
 import beeMark from "../../assets/bee-mark-monochrome.png";
@@ -25,7 +25,8 @@ export function AccountBar() {
     mutationFn: async () => {
       const result = await api.POST("/api/v1/auth/logout");
       if (result.error) throw new Error(messageOf(result.error));
-      await refreshIdentity();
+      await clearSignedOutIdentity();
+      await navigate({ to: "/", replace: true });
     },
   });
   const [accountOpen, setAccountOpen] = useState(false), [mobileAccountOpen, setMobileAccountOpen] = useState(false);
