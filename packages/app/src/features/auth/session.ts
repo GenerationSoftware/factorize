@@ -18,6 +18,12 @@ export async function refreshIdentity() {
   queryClient.clear();
   return queryClient.fetchQuery(sessionQuery);
 }
+export async function clearSignedOutIdentity() {
+  await queryClient.cancelQueries();
+  queryClient.setQueryData(sessionQuery.queryKey, { authenticated: false });
+  queryClient.removeQueries({ predicate: query => query.queryKey[0] !== "session" });
+  queryClient.getMutationCache().clear();
+}
 export function messageOf(error: unknown): string {
   if (error && typeof error === "object" && "error" in error) {
     const detail = error.error;
