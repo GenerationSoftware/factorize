@@ -6,39 +6,30 @@ import { api } from "factorize-api-client";
 import { Button, Page, PageHeader, Table, tableCellClasses, tableHeadClasses, tableRowClasses } from "../../shared/ui";
 import { OccurrenceTable } from "./occurrence-table";
 import { eventsQuery, subscriptionsQuery } from "./queries";
-import { EventSubscriptions, SubscriptionsTable, SubscriptionTime } from "./subscriptions-table";
+import { SubscriptionsTable, SubscriptionTime } from "./subscriptions-table";
 
-const linkClass = "rounded-lg px-3 py-2 hover:bg-stone-100 dark:hover:bg-slate-800";
-const activeClass = "bg-factorize-50 text-factorize-700 dark:bg-factorize-500/10 dark:text-factorize-500";
-function EventsLayout({ title, description, children, subscriptions }: { title: string; description?: string; children: ReactNode; subscriptions?: boolean }) {
-  return <Page><div className="grid min-w-0 gap-8 md:grid-cols-[13rem_minmax(0,1fr)] md:gap-10">
-    <nav aria-label="Event navigation" className="flex flex-wrap gap-2 border-b border-stone-200 pb-4 text-sm font-semibold dark:border-slate-800 md:flex-col md:border-b-0">
-      <Link to="/events" className={linkClass} activeOptions={{ exact: true }} inactiveProps={subscriptions ? {} : { className: activeClass, "aria-current": "location" }} activeProps={{ className: activeClass }}>Events</Link>
-      <Link to="/events/subscriptions" className={linkClass} activeProps={{ className: activeClass }}>Subscriptions</Link>
-    </nav>
-    <div className="min-w-0"><PageHeader title={title} description={description} />{children}</div>
-  </div></Page>;
+function EventsLayout({ title, description, children, back }: { title: string; description?: string; children: ReactNode; back?: boolean }) {
+  return <Page>
+    {back && <Link to="/events" className="mb-4 inline-block text-sm underline">Back to Events</Link>}
+    <PageHeader title={title} description={description} />
+    {children}
+  </Page>;
 }
 
 export function EventsPage() {
   const events = useQuery(eventsQuery);
-  const subscriptions = useQuery(subscriptionsQuery);
-  const counts = new Map<string, number>();
-  for (const row of subscriptions.data ?? []) if (row.status === "active") counts.set(row.eventId, (counts.get(row.eventId) ?? 0) + 1);
   return <EventsLayout title="Events" description="MCP Events to help coordinate your agents">
     {events.isPending && <p role="status">Loading Events…</p>}
     {events.error && <p role="alert">{events.error.message}</p>}
-    {subscriptions.error && <p role="alert">Subscriber counts could not be loaded.</p>}
     {events.data?.length === 0 && <p>No Events yet.</p>}
     {!!events.data?.length && <Table aria-label="Events">
-      <thead className={tableHeadClasses}><tr>{["Name", "Description", "Subscribers"].map(label =>
-        <th key={label} scope="col" className={tableCellClasses} title={label === "Subscribers" ? "Active registrations for your connections in this workspace" : undefined}>{label}</th>)}</tr></thead>
+      <thead className={tableHeadClasses}><tr>{["Name", "Description"].map(label =>
+        <th key={label} scope="col" className={tableCellClasses}>{label}</th>)}</tr></thead>
       <tbody>{events.data.map(item => <tr key={item.id} className={tableRowClasses}>
         <th scope="row" className={`${tableCellClasses} font-medium`}><Link
           to="/events/$eventId" params={{ eventId: item.id }}
           className="underline after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-factorize-500">{item.name}</Link></th>
         <td className={tableCellClasses}>{item.description || "No description"}</td>
-        <td className={tableCellClasses}>{subscriptions.error ? "—" : subscriptions.isPending ? "…" : counts.get(item.id) ?? 0}</td>
       </tr>)}</tbody>
     </Table>}
   </EventsLayout>;
@@ -70,7 +61,7 @@ export function EventPage() {
       await navigate({ to: "/events" });
     },
   });
-  return <EventsLayout title={event?.name ?? "Event"} description={event?.description || undefined}>
+  return <EventsLayout back title={event?.name ?? "Event"} description={event?.description || undefined}>
     {events.isPending && <p role="status">Loading Event…</p>}
     {events.error && <p role="alert">{events.error.message}</p>}
     {!events.isPending && !events.error && !event && <p>Event not found.</p>}
@@ -109,18 +100,11 @@ export function EventPage() {
         <pre className="overflow-x-auto whitespace-pre-wrap rounded bg-white p-3 text-sm dark:bg-slate-800">{detail.data.enrichment.rule}</pre>
         <p className="text-xs">Read only. Edit this rule through the Factorize API or MCP.</p>
       </section>}
-      <section><h2 className="mb-3">Subscriptions</h2><EventSubscriptions eventId={eventId} /></section>
       <OccurrenceTable key={eventId} eventId={eventId} />
       <Button disabled={remove.isPending} onClick={() => {
         if (window.confirm(`Delete ${event.name}, its Triggers, subscriptions, and all occurrence history?`)) remove.mutate();
       }}>Delete</Button>
     </div>}
-  </EventsLayout>;
-}
-
-export function SubscriptionsPage() {
-  return <EventsLayout subscriptions title="Subscriptions" description="MCP clients subscribed to Events. Active registrations may still be unable to receive deliveries.">
-    <EventSubscriptions />
   </EventsLayout>;
 }
 
@@ -135,7 +119,7 @@ export function SubscriptionPage() {
       return data;
     },
   });
-  return <EventsLayout subscriptions title="Subscription" description={subscription.data?.eventName}>
+  return <EventsLayout back title="Subscription" description={subscription.data?.eventName}>
     {subscription.isPending && <p role="status">Loading subscription…</p>}
     {subscription.error && <p role="alert">{subscription.error.message}</p>}
     {subscription.data === null && <p>Event subscription not found.</p>}
