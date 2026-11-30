@@ -19,3 +19,7 @@ A user or authorized MCP client can launch, inspect and cancel an unattended, pe
 - [Cloudflare PiHarness](https://developers.cloudflare.com/agents/harnesses/pi/) provides the lifecycle and SQLite storage. Its submission operation ID must survive retries.
 - [MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview) uses per-request extension capabilities, server discovery and a terminal result on tasks/get.
 - [OpenInference attributes](https://arize-ai.github.io/openinference/spec/semantic_conventions.html) define AGENT, LLM and TOOL spans and prompt/completion token fields.
+
+- Seven targeted tests now pass across four files. The additional tests rebuilt an Agents SDK skill source from serialized bytes with a retired catalog URI, rejected altered bytes, observed one local OTLP POST after a partial-success response, and contained a transport exception. Product storage and exporter wiring are still open.
+- Use the authenticated Worker route with the official v2 requester to verify per-request opt-in, Mcp-Name task routing and terminal inline results after reconnect. [July 2026 Tasks specification](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks)
+- Configure model prices before checking cost at the test destination. Record measured preview sizes and ingestion results separately from service-wide limits. [Arize AX OpenTelemetry setup](https://arize.com/docs/ax/observe/tracing-integrations-auto/opentelemetry-integrations-for-arize/opentelemetry-arize-otel)
