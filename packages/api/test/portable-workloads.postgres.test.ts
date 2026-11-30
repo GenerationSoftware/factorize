@@ -1,3 +1,4 @@
+import { protectedApiFetch } from "../src/protected-api";
 import { expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -75,7 +76,7 @@ it.skipIf(!database)(
           });
           if (request.url.endsWith("/agent/requests")) {
             captured.push(request.clone() as Request);
-            const changed = new Request(request.url,{method:"POST",headers:request.headers,body:"{}"});
+            const changed = new Request(request.url,{method:"POST",headers:request.headers,body:JSON.stringify({integration:crypto.randomUUID(),method:"GET",path:"/2/users/me"})});
             expect((await dispatch(changed)).status).toBe(401);
             const hook = beforeProxy;
             beforeProxy = undefined;
@@ -102,7 +103,10 @@ it.skipIf(!database)(
         "https://api.cloudflare.com/client/v4/zones",
       ];
       vi.stubGlobal("fetch", async (target: URL, init: RequestInit) => {
-        expect(upstreams).toContain(String(target));
+        if(init.method === "POST") {
+          expect(String(target)).toBe("https://api.cloudflare.com/client/v4/zones/fixture/dns_records");
+          expect(await new Response(init.body).text()).toBe(JSON.stringify({type:"TXT",content:"fixture"}));
+        } else expect(upstreams).toContain(String(target));
         expect(new Headers(init.headers).get("Authorization")).toBe(
           "Bearer fixture-only",
         );
@@ -169,22 +173,25 @@ it.skipIf(!database)(
             body: body ? JSON.stringify(body) : undefined,
           }),
         );
-      async function grant(integration: string, path: string) {
-        const response = await owner("", "POST", {
-          workload: crypto.randomUUID(),
-          integration,
-          path,
-        });
+      async function grant(integration: string) {
+        const row=(await f.db.pool.query("SELECT epoch FROM app.agent_integrations WHERE tenant_id=$1 AND id=$2",[f.tenantId,integration])).rows[0];
+        const scopes=["proxy:use", "integration:"+integration+":"+row.epoch];
+        const body={workload:crypto.randomUUID(),permissions:{scopes}};
+        expect((await owner("", "POST", body)).status).toBe(403);
+        const response = await protectedApiFetch(new Request(origin+"/api/v1/workloads/grants",{
+          method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
+        }), f.env, {...f.auth, authMethod:"oauth", oauthGrantId:"fixture-operator",oauthClientId:"fixture",
+          oauthExpiresAt:Date.now()/1000+300,scopes:["vms:edit",...scopes]}, {} as ExecutionContext);
         expect(response.status).toBe(200);
         return (await response.json<{grantId:string}>()).grantId;
       }
       async function enroll(id: string) {
         const response = await owner("/" + id + "/enrollments");
         expect(response.status).toBe(200);
-        return response.json<{tenant:string;attachment:string;secret:string}>();
+        return response.json<{tenant:string;workload:string;attachment:string;secret:string}>();
       }
-      const first = await grant(x, "/2/users/me"),
-        second = await grant(cf, "/zones");
+      const first = await grant(x),
+        second = await grant(cf);
       const a = await enroll(first),
         b = await enroll(second);
       const cwd = join(dir, "original"),
@@ -196,9 +203,15 @@ it.skipIf(!database)(
       const [origin,integration,path,wrong,wrongPath,mode]=process.argv.slice(1);
       try {const s=await attach(origin,JSON.parse(await text(process.stdin)));
         for(const [id,p] of [[integration,path],[wrong,wrongPath]]) {
-          try {console.log((await s.request(id,p)).status)} catch {console.log("denied")}
+          try {console.log((await s.request({integration:id,method:"GET",path:p})).status)} catch {console.log("denied")}
         }
-        if(mode==="heartbeat")await new Promise(resolve=>setTimeout(resolve,11500));
+        if(mode==="heartbeat"){
+          console.log((await s.request({integration,method:"POST",path:"/zones/fixture/dns_records",body:JSON.stringify({type:"TXT",content:"fixture"})})).status);
+          await new Promise(resolve=>setTimeout(resolve,11500));
+        }
+        if(mode==="exit"){
+          try {await s.request({integration,method:"POST",path:"/2/tweets",body:"{}"});console.log("unexpected");} catch {console.log("scope denied");}
+        }
         if(mode!=="exit")await s.close();
       }catch{console.log("denied")}`;
       function client(
@@ -241,16 +254,17 @@ it.skipIf(!database)(
         client(ticket, x, "/2/users/me", cf, "/zones", folder, mode);
       const B = (ticket: unknown) =>
         client(ticket, cf, "/zones", x, "/2/users/me");
+      expect(await A({...a,workload:b.workload})).toBe("denied");
       expect(await A({ ...a, tenant: f.otherTenant })).toBe("denied");
       expect(
         (
           await Promise.all([A(a, cwd, "exit"), A(a, cwd, "exit"), client(b,cf,"/zones",x,"/2/users/me",cwd,"heartbeat")])
         ).sort(),
-      ).toEqual(["200\ndenied", "200\ndenied", "denied"]);
+      ).toEqual(["200\ndenied\n200", "200\ndenied\nscope denied", "denied"]);
       expect(heartbeats).toBeGreaterThan(0);
       const disconnected=await f.db.pool.query("SELECT expires_at <= clock_timestamp() AS closed FROM app.portable_attachments WHERE tenant_id=$1 AND id=$2",[f.tenantId,b.attachment]);
       expect(disconnected.rows[0].closed).toBe(true);
-      expect(calls.sort()).toEqual(upstreams.slice().sort());
+      expect(calls.sort()).toEqual([...upstreams,"https://api.cloudflare.com/client/v4/zones/fixture/dns_records"].sort());
       for (const request of captured)
         expect((await dispatch(request.clone() as Request)).status).toBe(401);
       await cp(cwd, copy, { recursive: true });
@@ -277,7 +291,7 @@ it.skipIf(!database)(
         expect((await owner("/" + first, "DELETE")).status).toBe(200);
       };
       expect(await A(live)).toBe("denied\ndenied\ndenied");
-      expect(calls).toHaveLength(2);
+      expect(calls).toHaveLength(3);
       expect((await owner("/" + first + "/enrollments")).status).toBe(403);
     } finally {
       server.closeAllConnections();

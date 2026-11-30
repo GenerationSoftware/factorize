@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "dependencies": {"factorize-api-client":"0.1.0"},
   "exports": "./client.ts",
   "engines": {
     "node": ">=24.21.0"

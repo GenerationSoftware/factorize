@@ -40,7 +40,7 @@ export class ApiService {
   get subscriptions() {
     return new SubscriptionsService(this.env, this.auth, scope => this.authorize(scope), scope => this.authorizeOwnerSession(scope));
   }
-  get portableGrants() { return new PortableGrants(this.env,this.auth,()=>this.authorizeOwnerSession("vms:edit")); }
+  get portableGrants() { return new PortableGrants(this.env,this.auth,()=>this.authorize("vms:edit"),()=>this.authorizeOwnerSession("vms:edit")); }
   get vmGrants() {
     return new VmGrantsService(this.env, this.auth, scope => this.authorize(scope));
   }

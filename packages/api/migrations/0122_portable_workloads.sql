@@ -2,8 +2,7 @@ CREATE TABLE app.portable_grants (
   tenant_id uuid NOT NULL REFERENCES app.tenants(id) ON DELETE CASCADE,
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   workload uuid NOT NULL,
-  integration_scope text NOT NULL,
-  path text NOT NULL,
+  scopes text[] NOT NULL,
   revoked_at timestamptz,
   PRIMARY KEY (tenant_id,id)
 );

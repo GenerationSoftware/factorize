@@ -1,3 +1,4 @@
+import { proxyRequestLimit } from "../../proxy/api/agent-api-contracts";
 import { Buffer } from "node:buffer";
 import { z } from "zod";
 import { databaseFor, type DatabaseClient } from "../../postgres/database";
@@ -12,6 +13,8 @@ const paths = [
   base + "heartbeat",
   base + "disconnect",
   proxyPath,
+  "/api/v1/agent/responses/read",
+  "/api/v1/agent/responses/query",
 ];
 const part = z.string().regex(/^[A-Za-z0-9_-]+$/);
 const point = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
@@ -27,6 +30,7 @@ const header = z.strictObject({
 });
 const claimsSchema = z.strictObject({
   tenant: z.uuid(),
+  workload: z.uuid(),
   attachment: z.uuid(),
   seq: z.number().int().nonnegative().safe(),
   iat: z.number().int(),
@@ -35,15 +39,10 @@ const claimsSchema = z.strictObject({
   body: point,
 });
 export const redemption = z.strictObject({ secret: point, key: publicKey });
-const proxyBody = z.strictObject({
-  integration: z.uuid(),
-  method: z.literal("GET"),
-  path: z.enum(["/2/users/me", "/zones"]),
-});
 type Attachment = {
   grant_id: string;
-  integration_scope: string;
-  path: string;
+  workload: string;
+  scopes: string[];
   public_key: JsonWebKey | null;
   enrollment_hash: string | null;
 };
@@ -55,7 +54,7 @@ async function live(
 ) {
   return (
     await db.query<Attachment>(
-      `SELECT a.public_key,a.enrollment_hash,a.grant_id,g.integration_scope,g.path
+      `SELECT a.public_key,a.enrollment_hash,a.grant_id,g.workload,g.scopes
     FROM app.portable_attachments a JOIN app.portable_grants g ON (g.tenant_id,g.id)=(a.tenant_id,a.grant_id)
     WHERE a.tenant_id=$1 AND a.id=$2 AND a.expires_at>clock_timestamp() AND g.revoked_at IS NULL
     ${lock ? "FOR UPDATE OF a FOR SHARE OF g" : ""}`,
@@ -66,13 +65,10 @@ async function live(
 export async function portableScopes(env: Env, auth: OAuthProps) {
   const db = databaseFor(env).pool;
   const row = await live(db, auth.tenantId, auth.portableAttachment!);
-  if (!row?.public_key || row.grant_id !== auth.vmGrantId) return null;
-  return currentVmScopes(db, auth.tenantId, [
-    "proxy:use",
-    row.integration_scope,
-  ]);
+  if (!row?.public_key || row.grant_id !== auth.vmGrantId || row.workload !== auth.userId) return null;
+  return currentVmScopes(db, auth.tenantId, row.scopes.filter(scope => auth.scopes.includes(scope)));
 }
-async function smallBody(request: Request) {
+async function boundedBody(request: Request, limit:number) {
   const reader = request.body?.getReader();
   if (!reader) throw denied();
   const chunks = [];
@@ -81,7 +77,7 @@ async function smallBody(request: Request) {
     const { value, done } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > 2048) {
+    if (size > limit) {
       await reader.cancel();
       throw denied();
     }
@@ -110,17 +106,17 @@ export async function attachmentRequest(
     const claims = claimsSchema.parse(
       JSON.parse(Buffer.from(p, "base64url").toString()),
     );
-    const bytes = await smallBody(request);
+    const proxy = url.pathname.startsWith("/api/v1/agent/");
+    const bytes = await boundedBody(request, url.pathname === proxyPath ? proxyRequestLimit : 2048);
     if (claims.htu !== request.url || claims.body !== digest(bytes))
       throw denied();
-    const body = JSON.parse(bytes.toString());
+    const body = proxy ? undefined : JSON.parse(bytes.toString());
     const redeem =
       url.pathname === base + "redeem" ? redemption.parse(body) : null;
-    const query = url.pathname === proxyPath ? proxyBody.parse(body) : null;
-    if (!redeem && !query) z.strictObject({}).parse(body);
+    if (!redeem && !proxy) z.strictObject({}).parse(body);
     const auth = await databaseFor(env).transaction(async (db) => {
       const row = await live(db, claims.tenant, claims.attachment, true);
-      if (!row) throw denied();
+      if (!row || row.workload !== claims.workload) throw denied();
       const key = redeem?.key ?? row.public_key;
       if (
         !key ||
@@ -146,17 +142,6 @@ export async function attachmentRequest(
         ))
       )
         throw denied();
-      if (
-        query &&
-        (row.path !== query.path ||
-          row.integration_scope.split(":")[1] !== query.integration)
-      )
-        throw denied();
-      const scopes = await currentVmScopes(db, claims.tenant, [
-        "proxy:use",
-        row.integration_scope,
-      ]);
-      if (!scopes.includes(row.integration_scope)) throw denied();
       const changed = await db.query(
         `UPDATE app.portable_attachments SET sequence=$3, enrollment_hash=NULL,
         public_key=coalesce(public_key,$4::jsonb),expires_at=CASE WHEN $5 THEN clock_timestamp() WHEN $6 THEN clock_timestamp()+interval '30 seconds' ELSE expires_at END
@@ -177,20 +162,20 @@ export async function attachmentRequest(
       if (changed.rowCount !== 1) throw denied();
       return {
         tenantId: claims.tenant,
-        userId: row.grant_id,
+        userId: row.workload,
         vmGrantId: row.grant_id,
-        scopes,
+        scopes: row.scopes,
         authMethod: "vm" as const,
         portableAttachment: claims.attachment,
         sessionVersion: 0,
       };
     });
-    if (query)
+    if (proxy)
       return dispatch(
         new Request(request.url, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(query),
+          headers: { "Content-Type": request.headers.get("Content-Type") ?? "" },
+          body: Uint8Array.from(bytes),
           signal: request.signal,
         }),
         auth,

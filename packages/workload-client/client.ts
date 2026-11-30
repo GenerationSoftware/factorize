@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
 
-type Enrollment = { tenant: string; attachment: string; secret: string };
+import type { paths } from "factorize-api-client";
+type ProxyInput = paths["/api/v1/agent/requests"]["post"]["requestBody"]["content"]["application/json"];
+type Enrollment = { workload:string; tenant: string; attachment: string; secret: string };
 const encoded = (value: unknown) =>
   Buffer.from(JSON.stringify(value)).toString("base64url");
 const header = encoded({ alg: "ES256", typ: "factorize-attachment+jwt" });
 
 export async function attach(
   origin: string,
-  { tenant, attachment, secret }: Enrollment,
+  { tenant, workload, attachment, secret }: Enrollment,
 ) {
   const url = new URL(origin);
   if (url.protocol !== "https:" || url.origin !== origin)
@@ -31,6 +33,7 @@ export async function attach(
         body = JSON.stringify(input);
       const payload = encoded({
         tenant,
+        workload,
         attachment,
         seq: seq++,
         iat: Math.floor(Date.now() / 1000),
@@ -78,13 +81,9 @@ export async function attach(
   }, 10000);
   timer.unref();
   return {
-    request(integration: string, path: string) {
+    request(input: ProxyInput) {
       if (closed) throw new Error("Workload session closed");
-      return send("/api/v1/agent/requests", {
-        method: "GET",
-        integration,
-        path,
-      });
+      return send("/api/v1/agent/requests", input);
     },
     async close() {
       clearInterval(timer);

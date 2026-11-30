@@ -2259,7 +2259,7 @@ export interface paths {
         put?: never;
         /**
          * Make an authorized credential-injected API request
-         * @description A portable client may send a signed X-Factorize-Attachment-Proof for its exact granted integration GET route. OAuth requires proxy:use. An enrolled VM sends its short-lived provider OIDC bearer token, X-Factorize-VM-Grant, and a fresh signed request proof in X-Factorize-VM-Proof. Only server-selected origins are used. Integration-wide grants are bounded by upstream credential permissions. Missing requestable access returns HTTP 403 with WWW-Authenticate insufficient_scope, scope and resource_metadata. Upstream status is returned in the result, including non-2xx. Text is UTF-8; other bodies are base64. Responses above 32 KiB are retained for 30 minutes and read in chunks. Revocation prevents subsequent calls and reads, but cannot undo upstream side effects.
+         * @description A portable client may send a signed X-Factorize-Attachment-Proof for its workload; the proxy applies the same workload scopes and provider policy as Fly. OAuth requires proxy:use. An enrolled VM sends its short-lived provider OIDC bearer token, X-Factorize-VM-Grant, and a fresh signed request proof in X-Factorize-VM-Proof. Only server-selected origins are used. Integration-wide grants are bounded by upstream credential permissions. Missing requestable access returns HTTP 403 with WWW-Authenticate insufficient_scope, scope and resource_metadata. Upstream status is returned in the result, including non-2xx. Text is UTF-8; other bodies are base64. Responses above 32 KiB are retained for 30 minutes and read in chunks. Revocation prevents subsequent calls and reads, but cannot undo upstream side effects.
          *
          *     Accepts a scoped bearer token or interactive owner session.
          */
@@ -3002,10 +3002,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Create a portable workload grant for one exact GET route
+         * Create a portable workload grant from the operator's effective workload permissions
          * @description Requires the vms:edit scope.
          *
-         *     An interactive owner session is required; bearer tokens cannot call this operation.
+         *     Accepts a scoped bearer token or interactive owner session.
          */
         post: operations["post_api_v1_workloads_grants"];
         delete?: never;
@@ -10417,15 +10417,14 @@ export interface operations {
                 "application/json": {
                     /** Format: uuid */
                     workload: string;
-                    /** Format: uuid */
-                    integration: string;
-                    /** @enum {string} */
-                    path: "/2/users/me" | "/zones";
+                    permissions: {
+                        scopes: string[];
+                    };
                 };
             };
         };
         responses: {
-            /** @description Create a portable workload grant for one exact GET route */
+            /** @description Create a portable workload grant from the operator's effective workload permissions */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10468,6 +10467,8 @@ export interface operations {
                     "application/json": {
                         /** Format: uuid */
                         tenant: string;
+                        /** Format: uuid */
+                        workload: string;
                         /** Format: uuid */
                         attachment: string;
                         secret: string;

@@ -9635,7 +9635,7 @@ paths:
         - attachmentProof: []
       summary: Make an authorized credential-injected API request
       description: |-
-        A portable client may send a signed X-Factorize-Attachment-Proof for its exact granted integration GET route. OAuth requires proxy:use. An enrolled VM sends its short-lived provider OIDC bearer token, X-Factorize-VM-Grant, and a fresh signed request proof in X-Factorize-VM-Proof. Only server-selected origins are used. Integration-wide grants are bounded by upstream credential permissions. Missing requestable access returns HTTP 403 with WWW-Authenticate insufficient_scope, scope and resource_metadata. Upstream status is returned in the result, including non-2xx. Text is UTF-8; other bodies are base64. Responses above 32 KiB are retained for 30 minutes and read in chunks. Revocation prevents subsequent calls and reads, but cannot undo upstream side effects.
+        A portable client may send a signed X-Factorize-Attachment-Proof for its workload; the proxy applies the same workload scopes and provider policy as Fly. OAuth requires proxy:use. An enrolled VM sends its short-lived provider OIDC bearer token, X-Factorize-VM-Grant, and a fresh signed request proof in X-Factorize-VM-Proof. Only server-selected origins are used. Integration-wide grants are bounded by upstream credential permissions. Missing requestable access returns HTTP 403 with WWW-Authenticate insufficient_scope, scope and resource_metadata. Upstream status is returned in the result, including non-2xx. Text is UTF-8; other bodies are base64. Responses above 32 KiB are retained for 30 minutes and read in chunks. Revocation prevents subsequent calls and reads, but cannot undo upstream side effects.
 
         Accepts a scoped bearer token or interactive owner session.
       responses:
@@ -14457,10 +14457,10 @@ paths:
             pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
   /api/v1/workloads/grants:
     post:
-      summary: Create a portable workload grant for one exact GET route
+      summary: Create a portable workload grant from the operator's effective workload permissions
       responses:
         "200":
-          description: Create a portable workload grant for one exact GET route
+          description: Create a portable workload grant from the operator's effective workload permissions
           content:
             application/json:
               schema:
@@ -14494,14 +14494,15 @@ paths:
       description: |-
         Requires the vms:edit scope.
 
-        An interactive owner session is required; bearer tokens cannot call this operation.
+        Accepts a scoped bearer token or interactive owner session.
       operationId: post_api_v1_workloads_grants
       tags:
         - workloads
       security:
+        - bearerAuth: []
         - cookieAuth: []
       x-required-scope: vms:edit
-      x-owner-session-required: true
+      x-owner-session-required: false
       requestBody:
         required: true
         content:
@@ -14513,19 +14514,22 @@ paths:
                   type: string
                   format: uuid
                   pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
-                integration:
-                  type: string
-                  format: uuid
-                  pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
-                path:
-                  type: string
-                  enum:
-                    - /2/users/me
-                    - /zones
+                permissions:
+                  type: object
+                  properties:
+                    scopes:
+                      maxItems: 100
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
+                  required:
+                    - scopes
+                  additionalProperties: false
               required:
                 - workload
-                - integration
-                - path
+                - permissions
               additionalProperties: false
   /api/v1/workloads/grants/{grantId}/enrollments:
     post:
@@ -14542,6 +14546,10 @@ paths:
                     type: string
                     format: uuid
                     pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                  workload:
+                    type: string
+                    format: uuid
+                    pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
                   attachment:
                     type: string
                     format: uuid
@@ -14550,6 +14558,7 @@ paths:
                     type: string
                 required:
                   - tenant
+                  - workload
                   - attachment
                   - secret
                 additionalProperties: false

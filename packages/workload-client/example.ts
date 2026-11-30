@@ -5,7 +5,7 @@ const [origin, integration, path] = process.argv.slice(2);
 try {
   const session = await attach(origin!, JSON.parse(await text(process.stdin)));
   try {
-    const result = await session.request(integration!, path!);
+    const result = await session.request({integration:integration!, method:"GET", path:path!});
     console.log("Upstream status", result.status);
   } finally {
     await session.close();

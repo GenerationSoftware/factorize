@@ -9,6 +9,7 @@ import { grantRef, grantInput } from "../application/grants";
 
 const receipt = z.strictObject({
   tenant: z.uuid(),
+  workload: z.uuid(),
   attachment: z.uuid(),
   secret: z.string(),
 });
@@ -30,9 +31,9 @@ export const portableRoutes = [
     "POST",
     "/api/v1/workloads/grants",
     "vms:edit",
-    doc("Create a portable workload grant for one exact GET route", grantRef),
+    doc("Create a portable workload grant from the operator's effective workload permissions", grantRef),
     (service, { body }) => service.portableGrants.create(body),
-    { ownerSession: true, body: grantInput },
+    { body: grantInput },
   ),
   route(
     "POST",
