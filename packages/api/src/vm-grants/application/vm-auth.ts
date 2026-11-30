@@ -1,3 +1,4 @@
+import { portableScopes } from "../../portable/application/session";
 import { z } from "zod";
 import { databaseFor, type DatabaseClient } from "../../postgres/database";
 import type { VmGrant } from "../storage/vm-grant-repository";
@@ -56,6 +57,7 @@ async function activeGrant(db: DatabaseClient, id: string, tenantId?: string, lo
 }
 
 export async function activeVmAuthorization(env: Env, auth: OAuthProps): Promise<string[] | null> {
+  if (auth.authMethod === "vm" && auth.portableAttachment) return portableScopes(env,auth);
   if (auth.authMethod !== "vm" || !auth.vmGrantId || !auth.vmTokenExpiresAt || auth.vmTokenExpiresAt <= Date.now() / 1000) return null;
   const db = databaseFor(env);
   const grant = await activeGrant(db.pool, auth.vmGrantId, auth.tenantId);

@@ -19,6 +19,7 @@ export type OAuthProps = {
   explicitIntegrationScopes?: boolean;
   /** Expiry of the presented, verified OAuth access token. */
   oauthExpiresAt?: number;
+  portableAttachment?: string;
   vmGrantId?: string;
   vmTokenExpiresAt?: number;
   authMethod?: "session" | "oauth" | "access_token" | "vm";

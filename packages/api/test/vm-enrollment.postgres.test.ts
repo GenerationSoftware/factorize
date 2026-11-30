@@ -149,6 +149,7 @@ describe.skipIf(!url)("Fly permission enrollment", () => {
         method, headers: { Cookie: f.cookie, Origin: f.env.APP_ORIGIN, "Content-Type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
       }), env, { waitUntil() {} } as unknown as ExecutionContext);
+      expect((await sessionRequest("/api/v1/workloads/grants/" + active.id + "/enrollments", "POST")).status).toBe(403);
       const edit = { target: { kind: "existing", grantId: active.id, expectedRevision: 1 }, permissions: { scopes: ["vms:read"] } };
       expect((await sessionRequest("/api/v1/vms/grants", "POST", edit)).status).toBe(200);
       expect((await sessionRequest("/api/v1/vms/grants", "POST", edit)).status).toBe(409);
