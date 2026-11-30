@@ -1,5 +1,5 @@
 interface Env { FACTORIZE_TAIL_DESTINATION: string; FACTORIZE_TAIL_SECRET: string }
-const sensitive = /authorization|cookie|token|secret|password|credential|api[-_]?key|prompt|body/i;
+const sensitive = /authorization|cookie|token|secret|password|credential|api[-_]?key|prompt|body|^x-factorize-(?:attachment|vm)-proof$/i;
 const encoder = new TextEncoder();
 function sanitize(value: unknown, depth = 0): any {
   if (depth > 8) return "[truncated]";

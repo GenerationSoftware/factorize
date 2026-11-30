@@ -26,4 +26,5 @@ export async function runScheduledMaintenance(env: Env) {
     await pruneTotp(db.pool);
     await pruneBrowserSessions(db);
     await pruneVmGrants(db);
+    await db.pool.query("DELETE FROM app.portable_attachments WHERE expires_at <= now()");
 }

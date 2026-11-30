@@ -5,7 +5,7 @@ export const TAIL_HANDLER_SCAFFOLD = `function handler(webhook) {
   return webhook.outcome === "exception" || webhook.logs.some((log) => log.level === "error");
 }`;
 
-const sensitive = /authorization|cookie|token|secret|password|credential|api[-_]?key|prompt|body/i;
+const sensitive = /authorization|cookie|token|secret|password|credential|api[-_]?key|prompt|body|^x-factorize-(?:attachment|vm)-proof$/i;
 const encoder = new TextEncoder();
 
 export function signingPayload(timestamp: string, deliveryId: string, body: string): string {

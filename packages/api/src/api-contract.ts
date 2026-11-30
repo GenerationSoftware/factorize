@@ -8,6 +8,7 @@ import { integrationRoutes } from "./integrations/api/rest";
 import { authRoutes } from "./auth/api/rest";
 import { triggerRoutes } from "./triggers/api/rest";
 import { accessRoutes } from "./access-control/api/rest";
+import { portableRoutes } from "./portable/api/rest";
 import { vmGrantRoutes } from "./vm-grants/api/rest";
 import { subscriptionRoutes } from "./subscriptions/api/rest";
 import { eventRoutes } from "./events/api/rest";
@@ -27,6 +28,7 @@ export const API_ROUTES: RouteContract[] = [
   ...subscriptionRoutes,
   ...triggerRoutes,
   ...vmGrantRoutes,
+  ...portableRoutes,
 ];
 
 export const API_OPERATIONS = API_ROUTES.map(
@@ -165,7 +167,7 @@ export function generateOpenApi() {
         .join("\n\n"),
       operationId: `${route.method.toLowerCase()}_${route.path.replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_|_$/g, "")}`,
       tags: [route.path.split("/")[3]],
-      security: route.authOperation ? (route.ownerSession ? [{ cookieAuth: [] }] : []) : route.ownerSession ? [{ cookieAuth: [] }] : [{ bearerAuth: [] }, { cookieAuth: [] }],
+      security: route.documentation.security ?? (route.authOperation ? (route.ownerSession ? [{ cookieAuth: [] }] : []) : route.ownerSession ? [{ cookieAuth: [] }] : [{ bearerAuth: [] }, { cookieAuth: [] }]),
       ...(route.authOperation ? { "x-browser-auth-operation": route.authOperation } : { "x-required-scope": route.scope }),
       "x-owner-session-required": route.ownerSession,
       ...(parameters.length ? { parameters } : {}),
@@ -184,7 +186,7 @@ export function generateOpenApi() {
   }
   return {
     ...document,
-    components: { ...document.components, securitySchemes: { ...document.components.securitySchemes, cookieAuth: { type: "apiKey", in: "cookie", name: "factorize_session" } }, schemas, responses: errorResponses },
+    components: { ...document.components, securitySchemes: { ...document.components.securitySchemes, attachmentProof: { type: "apiKey", in: "header", name: "X-Factorize-Attachment-Proof" }, cookieAuth: { type: "apiKey", in: "cookie", name: "factorize_session" } }, schemas, responses: errorResponses },
     paths,
   };
 }
