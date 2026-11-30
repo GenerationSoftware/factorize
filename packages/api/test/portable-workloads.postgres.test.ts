@@ -297,6 +297,15 @@ it.skipIf(!database)(
         expect((await owner("/" + first, "DELETE")).status).toBe(200);
       };
       expect(await A(live)).toBe("denied\ndenied\ndenied");
+      expect((await owner("/" + first, "DELETE")).status).toBe(200);
+      const foreign = crypto.randomUUID();
+      await f.db.pool.query("INSERT INTO app.portable_grants(tenant_id,id,workload,scopes) VALUES($1,$2,$3,'{}')",
+        [f.otherTenant, foreign, crypto.randomUUID()]);
+      const missing = await owner("/" + crypto.randomUUID(), "DELETE");
+      const hidden = await owner("/" + foreign, "DELETE");
+      expect([missing.status,hidden.status]).toEqual([404,404]);
+      expect(await hidden.json()).toEqual(await missing.json());
+      expect((await f.db.pool.query("SELECT revoked_at FROM app.portable_grants WHERE tenant_id=$1 AND id=$2",[f.otherTenant,foreign])).rows[0].revoked_at).toBeNull();
       expect(calls).toHaveLength(3);
       expect((await owner("/" + first + "/enrollments")).status).toBe(403);
     } finally {

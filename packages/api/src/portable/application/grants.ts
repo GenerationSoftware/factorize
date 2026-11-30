@@ -46,10 +46,11 @@ export class PortableGrants {
   }
   async revoke(grantId: string) {
     await this.owner();
-    await databaseFor(this.env).pool.query(
-      "UPDATE app.portable_grants SET revoked_at=now() WHERE tenant_id=$1 AND id=$2 AND revoked_at IS NULL",
+    const result = await databaseFor(this.env).pool.query(
+      "UPDATE app.portable_grants SET revoked_at=COALESCE(revoked_at, now()) WHERE tenant_id=$1 AND id=$2",
       [this.auth.tenantId, grantId],
     );
+    if (!result.rowCount) throw new ServiceError(404, "not_found", "Portable workload grant not found.");
     return { revoked: true };
   }
 }
