@@ -75,6 +75,12 @@ it.skipIf(!database)(
             body: Buffer.concat(chunks),
           });
           if (request.url.endsWith("/agent/requests")) {
+            const header = "X-Factorize-Attachment-Proof";
+            const proof = request.headers.get(header)!;
+            const invalid = new Request(request.url, {method:"POST",headers:request.headers,body:"{}"});
+            invalid.headers.set(header, proof.slice(0, proof.lastIndexOf(".") + 1) + Buffer.alloc(64).toString("base64url"));
+            expect((await dispatch(invalid)).status).toBe(401);
+            expect(invalid.bodyUsed).toBe(false);
             captured.push(request.clone() as Request);
             const changed = new Request(request.url,{method:"POST",headers:request.headers,body:JSON.stringify({integration:crypto.randomUUID(),method:"GET",path:"/2/users/me"})});
             expect((await dispatch(changed)).status).toBe(401);

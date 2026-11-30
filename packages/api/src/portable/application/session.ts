@@ -40,6 +40,7 @@ const claimsSchema = z.strictObject({
 });
 export const redemption = z.strictObject({ secret: point, key: publicKey });
 type Attachment = {
+  sequence: string;
   grant_id: string;
   workload: string;
   scopes: string[];
@@ -54,7 +55,7 @@ async function live(
 ) {
   return (
     await db.query<Attachment>(
-      `SELECT a.public_key,a.enrollment_hash,a.grant_id,g.workload,g.scopes
+      `SELECT a.sequence,a.public_key,a.enrollment_hash,a.grant_id,g.workload,g.scopes
     FROM app.portable_attachments a JOIN app.portable_grants g ON (g.tenant_id,g.id)=(a.tenant_id,a.grant_id)
     WHERE a.tenant_id=$1 AND a.id=$2 AND a.expires_at>clock_timestamp() AND g.revoked_at IS NULL
     ${lock ? "FOR UPDATE OF a FOR SHARE OF g" : ""}`,
@@ -107,41 +108,38 @@ export async function attachmentRequest(
       JSON.parse(Buffer.from(p, "base64url").toString()),
     );
     const proxy = url.pathname.startsWith("/api/v1/agent/");
-    const bytes = await boundedBody(request, url.pathname === proxyPath ? proxyRequestLimit : 2048);
-    if (claims.htu !== request.url || claims.body !== digest(bytes))
-      throw denied();
-    const body = proxy ? undefined : JSON.parse(bytes.toString());
-    const redeem =
-      url.pathname === base + "redeem" ? redemption.parse(body) : null;
-    if (!redeem && !proxy) z.strictObject({}).parse(body);
-    const auth = await databaseFor(env).transaction(async (db) => {
+    const now = Date.now() / 1000;
+    if (claims.htu !== request.url || claims.iat < now - 15 || claims.iat > now + 5) throw denied();
+
+    const database = databaseFor(env);
+    const initial = await live(database.pool, claims.tenant, claims.attachment);
+    if (!initial || initial.workload !== claims.workload) throw denied();
+
+    // Only redemption carries the verification key in its (2 KiB maximum) body.
+    const enrolling = url.pathname === base + "redeem";
+    if (enrolling ? initial.public_key || claims.seq !== 0 : !initial.public_key || claims.seq <= Number(initial.sequence)) throw denied();
+    const enrollmentBytes = enrolling ? await boundedBody(request, 2048) : null;
+    const redeem = enrollmentBytes ? redemption.parse(JSON.parse(enrollmentBytes.toString())) : null;
+    if (redeem && initial.enrollment_hash !== digest(redeem.secret)) throw denied();
+    const key = redeem?.key ?? initial.public_key;
+    if (!key) throw denied();
+    const imported = await crypto.subtle.importKey(
+      "jwk", key, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"],
+    );
+    if (!(await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" }, imported, Uint8Array.from(Buffer.from(s, "base64url")),
+      new TextEncoder().encode(h + "." + p),
+    ))) throw denied();
+
+    const bytes = enrollmentBytes ?? await boundedBody(request, url.pathname === proxyPath ? proxyRequestLimit : 2048);
+    if (claims.body !== digest(bytes)) throw denied();
+    if (!redeem && !proxy) z.strictObject({}).parse(JSON.parse(bytes.toString()));
+
+    // Keys are immutable after redemption. Recheck liveness under lock before consuming the proof.
+    const auth = await database.transaction(async (db) => {
       const row = await live(db, claims.tenant, claims.attachment, true);
-      if (!row || row.workload !== claims.workload) throw denied();
-      const key = redeem?.key ?? row.public_key;
-      if (
-        !key ||
-        (redeem &&
-          (row.public_key ||
-            row.enrollment_hash !== digest(redeem.secret) ||
-            claims.seq !== 0))
-      )
-        throw denied();
-      const imported = await crypto.subtle.importKey(
-        "jwk",
-        key,
-        { name: "ECDSA", namedCurve: "P-256" },
-        false,
-        ["verify"],
-      );
-      if (
-        !(await crypto.subtle.verify(
-          { name: "ECDSA", hash: "SHA-256" },
-          imported,
-          Uint8Array.from(Buffer.from(s, "base64url")),
-          new TextEncoder().encode(h + "." + p),
-        ))
-      )
-        throw denied();
+      if (!row || row.workload !== claims.workload ||
+          (redeem && row.enrollment_hash !== initial.enrollment_hash)) throw denied();
       const changed = await db.query(
         `UPDATE app.portable_attachments SET sequence=$3, enrollment_hash=NULL,
         public_key=coalesce(public_key,$4::jsonb),expires_at=CASE WHEN $5 THEN clock_timestamp() WHEN $6 THEN clock_timestamp()+interval '30 seconds' ELSE expires_at END
