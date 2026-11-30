@@ -1,3 +1,4 @@
+import {createHash, generateKeyPairSync, sign} from "node:crypto";
 import { protectedApiFetch } from "../src/protected-api";
 import { expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
@@ -196,6 +197,23 @@ it.skipIf(!database)(
         expect(response.status).toBe(200);
         return response.json<{tenant:string;workload:string;attachment:string;secret:string}>();
       }
+      async function signedSession(grantId: string) {
+        const {tenant, workload, attachment, secret} = await enroll(grantId);
+        const {publicKey, privateKey} = generateKeyPairSync("ec", {namedCurve:"P-256"});
+        let seq = 0;
+        async function post(path: string, input: unknown) {
+          const body = JSON.stringify(input);
+          const encode = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+          const claims = {tenant, workload, attachment, seq:seq++, iat:Math.floor(Date.now()/1000),
+            htu:origin+path, htm:"POST", body:createHash("sha256").update(body).digest("base64url")};
+          const message = encode({alg:"ES256", typ:"factorize-attachment+jwt"})+"."+encode(claims);
+          const signature = sign("sha256", Buffer.from(message), {key:privateKey,dsaEncoding:"ieee-p1363"}).toString("base64url");
+          return dispatch(new Request(origin+path,{method:"POST",headers:{"Content-Type":"application/json",
+            "X-Factorize-Attachment-Proof":message+"."+signature},body}));
+        }
+        expect((await post("/api/v1/workloads/redeem",{secret,key:publicKey.export({format:"jwk"})})).status).toBe(200);
+        return post;
+      }
       const first = await grant(x),
         second = await grant(cf);
       const a = await enroll(first),
@@ -301,6 +319,32 @@ it.skipIf(!database)(
       const foreign = crypto.randomUUID();
       await f.db.pool.query("INSERT INTO app.portable_grants(tenant_id,id,workload,scopes) VALUES($1,$2,$3,'{}')",
         [f.otherTenant, foreign, crypto.randomUUID()]);
+      // Give two live principals the same integration permissions; the handle belongs to only one.
+      const originator = await signedSession(second);
+      const peer = await signedSession(await grant(cf));
+      const handle = crypto.randomUUID();
+      const content = Buffer.from("fixture");
+      await f.db.pool.query(`INSERT INTO app.agent_proxy_responses
+        (tenant_id,id,identity_id,integration_id,integration_epoch,object_key,size,expires_at)
+        SELECT tenant_id,$2,$3,id,operation_epoch,'fixture-response',$5,now()+interval '1 minute'
+        FROM app.agent_integrations WHERE tenant_id=$1 AND id=$4`,[f.tenantId,handle,second,cf,content.length]);
+      const get = vi.fn(async () => ({arrayBuffer: async () => Uint8Array.from(content).buffer}));
+      f.env.PROXY_ARTIFACTS = {get} as unknown as R2Bucket;
+      for (const action of ["read","query"]) {
+        const path = "/api/v1/agent/responses/"+action;
+        const input = action === "read" ? {handle,offset:0} : {handle,mode:"bytes"};
+        const allowed = await originator(path,input);
+        expect(allowed.status).toBe(200);
+        expect(await allowed.text()).toContain(content.toString("base64"));
+        get.mockClear();
+        expect((await peer(path,input)).status).toBe(404);
+        expect(get).not.toHaveBeenCalled();
+      }
+      expect((await owner("/"+second,"DELETE")).status).toBe(200);
+      for (const action of ["read","query"]) {
+        expect((await originator("/api/v1/agent/responses/"+action,{handle,offset:0})).status).toBe(401);
+        expect(get).not.toHaveBeenCalled();
+      }
       const missing = await owner("/" + crypto.randomUUID(), "DELETE");
       const hidden = await owner("/" + foreign, "DELETE");
       expect([missing.status,hidden.status]).toEqual([404,404]);
