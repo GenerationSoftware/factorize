@@ -16,7 +16,8 @@ import { fileURLToPath } from "node:url";
 import { readD1Migrations } from "@cloudflare/vitest-pool-workers/config";
 import { Miniflare } from "miniflare";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { authenticateAccessToken } from "../src/access-control/application/access-tokens";
+import { oidcApiAuth,oidcRequest } from "../src/auth/transport/oidc-provider";
+import { accessTokenDigest,authenticateAccessToken } from "../src/access-control/application/access-tokens";
 import type { OAuthProps } from "../src/types";
 import { processD1Schedules } from "../src/triggers/application/d1-automation-scheduler";
 import { ApiService } from "../src/api-service";
@@ -802,4 +803,66 @@ it("routes a GitHub installation, verifies mergeability, and preserves tenant-sc
     .toEqual({deleted:true});
   expect(await owner.integrations.listGitHubInstallations()).toEqual([]);
   expect(await owner.triggers.getTrigger(trigger.id)).toMatchObject({sources:[{kind:"manual"}]});
+});
+
+it("registers D1 apps and issues one-time OIDC codes and refresh tokens", async () => {
+  const tenantId=crypto.randomUUID(), userId=crypto.randomUUID(), otherTenant=crypto.randomUUID(), otherUser=crypto.randomUUID();
+  const origin="https://factorize.test", redirectUri="https://client.example.test/return";
+  const env={DB:db,APP_ORIGIN:origin,CREDENTIAL_ENCRYPTION_KEY:btoa("k".repeat(32))} as Env;
+  await db.batch([
+    db.prepare("INSERT INTO tenants(id) VALUES (?),(?)").bind(tenantId,otherTenant),
+    db.prepare("INSERT INTO auth_users(id,email,email_verified) VALUES (?,'oidc@example.test',1),(?,'other-oidc@example.test',1)").bind(userId,otherUser),
+    db.prepare("INSERT INTO native_accounts(user_id,tenant_id,username,password_hash) VALUES (?,?,'oidc-fixture','unused'),(?,?,'other-oidc-fixture','unused')").bind(userId,tenantId,otherUser,otherTenant),
+  ]);
+  const auth:OAuthProps={tenantId,userId,sessionVersion:0,authMethod:"session",scopes:["apps:manage","team:read","team:write"]};
+  const paths=(path:string,init?:RequestInit)=>new Request(origin+path,init);
+  const rest=(path:string,body?:object)=>{
+    const request=paths(path,body?{method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify(body)}:undefined);
+    return dispatchRest(request,new URL(request.url),env,auth,principal=>new ApiService(env,principal));
+  };
+  const protocol=async (path:string,init?:RequestInit)=>(await oidcRequest(paths("/oauth/apps"+path,init),env))!;
+  const id=(await (await rest("/api/v1/apps",{name:"OIDC Fixture",redirectUris:[redirectUri],public:false})).json<{id:string}>()).id;
+  const {clientSecret}=await (await rest(`/api/v1/apps/${id}/secret`,{})).json<{clientSecret:string}>();
+  const verifier="z".repeat(64);
+  const params=new URLSearchParams({client_id:id,redirect_uri:redirectUri,response_type:"code",
+    code_challenge:await accessTokenDigest(verifier),code_challenge_method:"S256",scope:"openid email offline_access triggers:read",nonce:"nonce",state:"state"});
+  const started=await protocol("/authorize?"+params);
+  expect(started.status).toBe(302);
+  const requestId=new URL(started.headers.get("Location")!).searchParams.get("request");
+  expect(await (await rest("/api/v1/app-consent/"+requestId)).json()).toMatchObject({appName:"OIDC Fixture"});
+  const owner=new ApiService(env,auth);
+  const other=new ApiService(env,{...auth,tenantId:otherTenant,userId:otherUser});
+  await expect(other.apps.inspectAppConsent(requestId!)).rejects.toMatchObject({status:404});
+  const approvals=await Promise.allSettled([0,1].map(()=>owner.apps.decideAppConsent({requestId,decision:"allow"})));
+  const approval=approvals.find(result=>result.status==="fulfilled");
+  expect(approvals.filter(result=>result.status==="fulfilled")).toHaveLength(1);
+  if (approval?.status!=="fulfilled") throw new Error("OIDC approval failed");
+  const callback=new URL(approval.value.redirectTo);
+  expect(callback.searchParams.get("state")).toBe("state");
+  const code=callback.searchParams.get("code")!;
+  const token=(data:Record<string,string>)=>protocol("/token",{method:"POST",body:new URLSearchParams({
+    client_id:id,client_secret:clientSecret,...data,
+  })});
+  const input={grant_type:"authorization_code",code,code_verifier:verifier,redirect_uri:redirectUri};
+  expect((await token({...input,code_verifier:"x".repeat(64)})).status).toBe(400);
+  const exchanges=await Promise.all([token(input),token(input)]);
+  expect(exchanges.map(response=>response.status).sort()).toEqual([200,400]);
+  const issued=await exchanges.find(response=>response.ok)!.json<{access_token:string;refresh_token:string;id_token:string}>();
+  const [header,claims,signature]=issued.id_token.split(".");
+  const {keys:[jwk]}=await (await protocol("/jwks")).json<{keys:JsonWebKey[]}>();
+  const verifyKey=await crypto.subtle.importKey("jwk",jwk,{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["verify"]);
+  expect(await crypto.subtle.verify("RSASSA-PKCS1-v1_5",verifyKey,Buffer.from(signature,"base64url"),new TextEncoder().encode(header+"."+claims))).toBe(true);
+  expect(JSON.parse(Buffer.from(claims,"base64url").toString())).toMatchObject({sub:userId,nonce:"nonce",email:"oidc@example.test"});
+  const bearer=(value:string)=>({headers:{Authorization:"Bearer "+value}});
+  expect(await oidcApiAuth(paths("/api/v1/triggers",bearer(issued.access_token)),env)).toMatchObject({tenantId,scopes:["triggers:read"]});
+  expect(await (await protocol("/userinfo",bearer(issued.access_token))).json()).toMatchObject({sub:userId,email:"oidc@example.test"});
+  const renewal={grant_type:"refresh_token",refresh_token:issued.refresh_token,scope:"openid offline_access"};
+  const renewals=await Promise.all([token(renewal),token(renewal)]);
+  expect(renewals.map(response=>response.status).sort()).toEqual([200,400]);
+  const refreshed=await renewals.find(response=>response.ok)!.json<{access_token:string}>();
+  expect(await (await protocol("/userinfo",bearer(refreshed.access_token))).json()).toEqual({sub:userId});
+  const [connection]=await owner.apps.listConnectedApps();
+  await owner.apps.revokeConnectedApp(connection.id);
+  expect((await protocol("/userinfo",bearer(refreshed.access_token))).status).toBe(401);
+  expect((await protocol("/userinfo",bearer(issued.access_token))).status).toBe(401);
 });

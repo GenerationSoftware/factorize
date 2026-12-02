@@ -43,4 +43,4 @@ export const appRoutes = [
     summary: "Revoke one sign-in app connection",
     responses: { "200": { description: "Connection revoked", content: { "application/json": { schema: jsonSchema(okResult, "output") } } } },
   }, (service, { params }) => service.apps.revokeConnectedApp(params.connectionId), { parameters: z.object({ connectionId: z.uuid() }), ownerSession: true }),
-] satisfies RouteContract[];
+].map((operation): RouteContract => ({ ...operation, d1Ready: true }));
