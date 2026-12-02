@@ -1,4 +1,5 @@
 import type { OAuthProps } from "../../types";
+import { connectionView } from "../api/contracts";
 import type { AgentInput, AgentView, ConnectionInput, InputRequest, InputResponse, RoleInput, RunView, TaskView } from "../api/contracts";
 import type { SkillSnapshot } from "../application/skill-snapshot";
 import type { RoleSnapshot } from "../application/workload-grants";
@@ -108,18 +109,24 @@ export class D1Agents {
     return stored && role(stored);
   }
   async connections() {
-    return (await this.db.prepare("SELECT id,name FROM agent_connections WHERE tenant_id=?1 ORDER BY name,id")
-      .bind(this.tenantId).all<{ id: string; name: string }>()).results;
+    const rows = await this.db.prepare(`SELECT id,name,provider,gateway_account_id AS accountId,gateway_id AS gatewayId
+      FROM agent_connections WHERE tenant_id=?1 ORDER BY name,id`).bind(this.tenantId).all();
+    return rows.results.map(row => connectionView.parse(row));
   }
   async connection(id: string) {
-    return await this.db.prepare("SELECT id,name,encrypted_key,pricing FROM agent_connections WHERE (tenant_id,id)=(?1,?2)")
-      .bind(this.tenantId,id).first<{ id: string; name: string; encrypted_key: string; pricing: string | null }>();
+    const row = await this.db.prepare(`SELECT id,name,provider,gateway_account_id AS accountId,gateway_id AS gatewayId,encrypted_key,pricing
+      FROM agent_connections WHERE (tenant_id,id)=(?1,?2)`).bind(this.tenantId,id)
+      .first<{ encrypted_key: string; pricing: string | null }>();
+    return row && { ...connectionView.parse(row),encrypted_key: row.encrypted_key,pricing: row.pricing };
   }
-  async createConnection(name: string, encryptedKey: string, pricing?: ConnectionInput["pricing"]) {
+  async createConnection(input: ConnectionInput, encryptedKey: string) {
     const id = crypto.randomUUID();
-    await this.db.prepare("INSERT INTO agent_connections(tenant_id,id,name,encrypted_key,pricing) VALUES (?1,?2,?3,?4,?5)")
-      .bind(this.tenantId,id,name,encryptedKey,pricing === undefined ? null : JSON.stringify(pricing)).run();
-    return { id, name };
+    const provider = input.provider ?? "openai";
+    const gateway = input.provider === "cloudflare_ai_gateway" ? { accountId: input.accountId,gatewayId: input.gatewayId } : null;
+    await this.db.prepare(`INSERT INTO agent_connections(tenant_id,id,name,encrypted_key,pricing,provider,gateway_account_id,gateway_id)
+      VALUES (?1,?2,?3,?4,?5,?6,?7,?8)`).bind(this.tenantId,id,input.name,encryptedKey,
+        input.pricing === undefined ? null : JSON.stringify(input.pricing),provider,gateway?.accountId ?? null,gateway?.gatewayId ?? null).run();
+    return connectionView.parse({ id,name: input.name,provider,...gateway });
   }
   async traceDestination() {
     return await this.db.prepare("SELECT space_id AS spaceId,project FROM agent_trace_destinations WHERE tenant_id=?1")

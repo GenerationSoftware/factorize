@@ -14894,8 +14894,7 @@ paths:
                           pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
                         model:
                           type: string
-                          maxLength: 120
-                          pattern: ^[a-zA-Z0-9._-]+$
+                          maxLength: 200
                         roleId:
                           type: string
                           format: uuid
@@ -15015,8 +15014,7 @@ paths:
                     pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
                   model:
                     type: string
-                    maxLength: 120
-                    pattern: ^[a-zA-Z0-9._-]+$
+                    maxLength: 200
                   roleId:
                     type: string
                     format: uuid
@@ -15132,8 +15130,7 @@ paths:
                   pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
                 model:
                   type: string
-                  maxLength: 120
-                  pattern: ^[a-zA-Z0-9._-]+$
+                  maxLength: 200
                 roleId:
                   type: string
                   format: uuid
@@ -15196,8 +15193,7 @@ paths:
                     pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
                   model:
                     type: string
-                    maxLength: 120
-                    pattern: ^[a-zA-Z0-9._-]+$
+                    maxLength: 200
                   roleId:
                     type: string
                     format: uuid
@@ -15322,8 +15318,7 @@ paths:
                     pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
                   model:
                     type: string
-                    maxLength: 120
-                    pattern: ^[a-zA-Z0-9._-]+$
+                    maxLength: 200
                   roleId:
                     type: string
                     format: uuid
@@ -15447,8 +15442,7 @@ paths:
                   pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
                 model:
                   type: string
-                  maxLength: 120
-                  pattern: ^[a-zA-Z0-9._-]+$
+                  maxLength: 200
                 roleId:
                   type: string
                   format: uuid
@@ -15514,8 +15508,7 @@ paths:
                     pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
                   model:
                     type: string
-                    maxLength: 120
-                    pattern: ^[a-zA-Z0-9._-]+$
+                    maxLength: 200
                   roleId:
                     type: string
                     format: uuid
@@ -15817,8 +15810,7 @@ paths:
                         pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
                       model:
                         type: string
-                        maxLength: 120
-                        pattern: ^[a-zA-Z0-9._-]+$
+                        maxLength: 200
                       roleId:
                         type: string
                         format: uuid
@@ -16360,8 +16352,7 @@ paths:
                         pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
                       model:
                         type: string
-                        maxLength: 120
-                        pattern: ^[a-zA-Z0-9._-]+$
+                        maxLength: 200
                       roleId:
                         type: string
                         format: uuid
@@ -17453,20 +17444,52 @@ paths:
                   items:
                     type: array
                     items:
-                      type: object
-                      properties:
-                        id:
-                          type: string
-                          format: uuid
-                          pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
-                        name:
-                          type: string
-                          minLength: 1
-                          maxLength: 100
-                      required:
-                        - id
-                        - name
-                      additionalProperties: false
+                      oneOf:
+                        - type: object
+                          properties:
+                            id:
+                              type: string
+                              format: uuid
+                              pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                            name:
+                              type: string
+                              minLength: 1
+                              maxLength: 100
+                            provider:
+                              type: string
+                              const: openai
+                          required:
+                            - id
+                            - name
+                            - provider
+                          additionalProperties: false
+                        - type: object
+                          properties:
+                            id:
+                              type: string
+                              format: uuid
+                              pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                            name:
+                              type: string
+                              minLength: 1
+                              maxLength: 100
+                            provider:
+                              type: string
+                              const: cloudflare_ai_gateway
+                            accountId:
+                              type: string
+                              pattern: ^[a-f0-9]{32}$
+                            gatewayId:
+                              type: string
+                              maxLength: 100
+                              pattern: ^[a-zA-Z0-9_-]+$
+                          required:
+                            - id
+                            - name
+                            - provider
+                            - accountId
+                            - gatewayId
+                          additionalProperties: false
                 required:
                   - items
                 additionalProperties: false
@@ -17499,27 +17522,59 @@ paths:
       x-required-scope: agents:read
       x-owner-session-required: false
     post:
-      summary: Create an OpenAI model connection
+      summary: Create an Agent model connection
       responses:
         "201":
-          description: Create an OpenAI model connection
+          description: Create an Agent model connection
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  id:
-                    type: string
-                    format: uuid
-                    pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
-                  name:
-                    type: string
-                    minLength: 1
-                    maxLength: 100
-                required:
-                  - id
-                  - name
-                additionalProperties: false
+                oneOf:
+                  - type: object
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                        pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 100
+                      provider:
+                        type: string
+                        const: openai
+                    required:
+                      - id
+                      - name
+                      - provider
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                        pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 100
+                      provider:
+                        type: string
+                        const: cloudflare_ai_gateway
+                      accountId:
+                        type: string
+                        pattern: ^[a-f0-9]{32}$
+                      gatewayId:
+                        type: string
+                        maxLength: 100
+                        pattern: ^[a-zA-Z0-9_-]+$
+                    required:
+                      - id
+                      - name
+                      - provider
+                      - accountId
+                      - gatewayId
+                    additionalProperties: false
         "400":
           $ref: "#/components/responses/Error400"
         "401":
@@ -17554,34 +17609,80 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                name:
-                  type: string
-                  minLength: 1
-                  maxLength: 100
-                apiKey:
-                  type: string
-                  minLength: 8
-                  maxLength: 1024
-                pricing:
-                  type: object
+              anyOf:
+                - type: object
                   properties:
-                    inputUsdPerMillion:
-                      type: number
-                      minimum: 0
-                      maximum: 10000
-                    outputUsdPerMillion:
-                      type: number
-                      minimum: 0
-                      maximum: 10000
+                    provider:
+                      type: string
+                      const: openai
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 100
+                    apiKey:
+                      type: string
+                      minLength: 8
+                      maxLength: 1024
+                    pricing:
+                      type: object
+                      properties:
+                        inputUsdPerMillion:
+                          type: number
+                          minimum: 0
+                          maximum: 10000
+                        outputUsdPerMillion:
+                          type: number
+                          minimum: 0
+                          maximum: 10000
+                      required:
+                        - inputUsdPerMillion
+                        - outputUsdPerMillion
                   required:
-                    - inputUsdPerMillion
-                    - outputUsdPerMillion
-              required:
-                - name
-                - apiKey
-              additionalProperties: false
+                    - name
+                    - apiKey
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    provider:
+                      type: string
+                      const: cloudflare_ai_gateway
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 100
+                    accountId:
+                      type: string
+                      pattern: ^[a-f0-9]{32}$
+                    gatewayId:
+                      type: string
+                      maxLength: 100
+                      pattern: ^[a-zA-Z0-9_-]+$
+                    apiToken:
+                      type: string
+                      minLength: 8
+                      maxLength: 1024
+                      pattern: ^\S+$
+                    pricing:
+                      type: object
+                      properties:
+                        inputUsdPerMillion:
+                          type: number
+                          minimum: 0
+                          maximum: 10000
+                        outputUsdPerMillion:
+                          type: number
+                          minimum: 0
+                          maximum: 10000
+                      required:
+                        - inputUsdPerMillion
+                        - outputUsdPerMillion
+                  required:
+                    - provider
+                    - name
+                    - accountId
+                    - gatewayId
+                    - apiToken
+                  additionalProperties: false
   /api/v1/agents/{agentId}/events:
     get:
       summary: List the Events that launch an Agent

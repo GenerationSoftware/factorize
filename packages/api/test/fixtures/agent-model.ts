@@ -1,8 +1,11 @@
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai";
 
 export class RunBudgetDenied extends Error {}
-export async function agentModels() {
-  const faux = fauxProvider({ provider: "openai",models: [{ id: "agent-fixture" }] });
+export async function agentModels(key: string,_before: unknown,_receipt: unknown,gateway?: { accountId: string; gatewayId: string; modelId: string }) {
+  if (gateway && (gateway.accountId !== "a".repeat(32) || gateway.gatewayId !== "agent-test" || key !== "fixture-cloudflare-token")) {
+    throw new Error("Unexpected AI Gateway fixture configuration");
+  }
+  const faux = fauxProvider({ provider: "openai",models: [{ id: gateway?.modelId ?? "agent-fixture" }] });
   const step: FauxResponseFactory = context => {
     const results = context.messages.filter(message => message.role === "toolResult");
     const user = context.messages.find(message => message.role === "user");

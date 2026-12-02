@@ -1,4 +1,5 @@
 import { createApplicationInputHandler, resultFromTaskOutcome, withTasks } from "@modelcontextprotocol/ext-tasks/client";
+import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { readD1Migrations } from "@cloudflare/vitest-pool-workers/config";
@@ -31,6 +32,7 @@ const upstream = createServer(async (request,response) => {
 });
 
 beforeAll(async () => {
+  execFileSync(process.execPath,[`${root}/scripts/prepare-worker-ssh.mjs`]);
   upstream.listen(0,"127.0.0.1");
   await once(upstream,"listening");
   const address = upstream.address();
@@ -283,4 +285,25 @@ it("blocks an approved write after the team revokes its workload role",async () 
   await rpc("tasks/update",{ taskId: run.taskId,inputResponses: { [key]: { action: "accept",content: {} } } });
   await expect.poll(async () => (await rpc("tasks/get",{ taskId: run.taskId })).result?.status,{ timeout: 7000 }).toBe("completed");
   expect(writes).toBe(effects);
+});
+
+it("stores owner-configured Gateway connections without exposing the token and validates their model IDs",async () => {
+  const current = (await rest("agents")).body.items.find((item: { name: string }) => item.name === "Question");
+  const { id,revision,createdAt,updatedAt,archivedAt,...config } = current;
+  const accountId = "a".repeat(32), gatewayId = "agent-test", token = "fixture-cloudflare-token";
+  const input = { provider: "cloudflare_ai_gateway",name: "Test gateway",accountId,gatewayId,apiToken: token };
+  expect((await rest("agent-connections","POST",{ ...input,accountId: "../../escape" })).status).toBe(400);
+  const saved = await rest("agent-connections","POST",input);
+  expect(saved).toMatchObject({ status: 201,body: { id: expect.any(String),provider: input.provider,name: input.name,accountId,gatewayId } });
+  const list = await rest("agent-connections");
+  expect(list.body.items).toContainEqual(saved.body);
+  expect(JSON.stringify(list.body)).not.toContain(token);
+  const db = await worker.getD1Database("DB") as unknown as D1Database;
+  expect(await db.prepare("SELECT encrypted_key FROM agent_connections WHERE id=?").bind(saved.body.id).first("encrypted_key")).not.toBe(token);
+  const agent = { ...config,name: "Gateway Agent",connectionId: saved.body.id };
+  expect((await rest("agents","POST",agent)).status).toBe(400);
+  const created = await rest("agents","POST",{ ...agent,model: "@cf/moonshotai/kimi-k2.6" });
+  expect(created.status).toBe(201);
+  const { body: run } = await rest(`agents/${created.body.id}/runs`,"POST",{});
+  await expect.poll(async () => (await rpc("tasks/get",{ taskId: run.taskId })).result?.status,{ timeout: 7000 }).toBe("input_required");
 });

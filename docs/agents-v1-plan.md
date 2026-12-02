@@ -1,6 +1,10 @@
 # Factorize Agents v1
 
-A team owner configures an OpenAI connection and workload roles in the Agents dashboard. A saved Agent selects a fixed prompt, model, role, built-in skills, and runtime and token limits. Creating or reassigning a definition requires `agents:assign` in addition to `agents:manage`. The owner can bind an Event, including an Event published by a scheduled Trigger, to launch the Agent automatically.
+A team owner configures a model connection and workload roles in the Agents dashboard. A saved Agent selects a fixed prompt, model, role, built-in skills, and runtime and token limits. Creating or reassigning a definition requires `agents:assign` in addition to `agents:manage`. The owner can bind an Event, including an Event published by a scheduled Trigger, to launch the Agent automatically.
+
+## Model connections
+
+In **Agents → Configure model connections and workload roles**, select OpenAI or Cloudflare AI Gateway. Direct OpenAI connections use an OpenAI API key and a bare model ID such as `gpt-4.1`. For Cloudflare AI Gateway, enter the Cloudflare account ID, gateway ID, and an account API token with **AI Gateway Run** permission. Select the saved connection on the Agent and enter a qualified model ID supported by the gateway’s Responses endpoint, such as `openai/gpt-4.1`. Gateway credentials are encrypted and sent to Cloudflare’s account-scoped REST endpoint. Factorize asks the gateway to skip response caching and omit input and output bodies from its logs. [Cloudflare AI Gateway REST API](https://developers.cloudflare.com/ai-gateway/usage/rest-api/)
 
 ## MCP contract
 

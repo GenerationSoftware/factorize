@@ -3368,7 +3368,7 @@ export interface paths {
         get: operations["get_api_v1_agent_connections"];
         put?: never;
         /**
-         * Create an OpenAI model connection
+         * Create an Agent model connection
          * @description Requires the agents:assign scope.
          *
          *     An interactive owner session is required; bearer tokens cannot call this operation.
@@ -12014,11 +12014,21 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        items: {
+                        items: ({
                             /** Format: uuid */
                             id: string;
                             name: string;
-                        }[];
+                            /** @constant */
+                            provider: "openai";
+                        } | {
+                            /** Format: uuid */
+                            id: string;
+                            name: string;
+                            /** @constant */
+                            provider: "cloudflare_ai_gateway";
+                            accountId: string;
+                            gatewayId: string;
+                        })[];
                     };
                 };
             };
@@ -12042,8 +12052,21 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @constant */
+                    provider?: "openai";
                     name: string;
                     apiKey: string;
+                    pricing?: {
+                        inputUsdPerMillion: number;
+                        outputUsdPerMillion: number;
+                    };
+                } | {
+                    /** @constant */
+                    provider: "cloudflare_ai_gateway";
+                    name: string;
+                    accountId: string;
+                    gatewayId: string;
+                    apiToken: string;
                     pricing?: {
                         inputUsdPerMillion: number;
                         outputUsdPerMillion: number;
@@ -12052,7 +12075,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Create an OpenAI model connection */
+            /** @description Create an Agent model connection */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -12062,6 +12085,16 @@ export interface operations {
                         /** Format: uuid */
                         id: string;
                         name: string;
+                        /** @constant */
+                        provider: "openai";
+                    } | {
+                        /** Format: uuid */
+                        id: string;
+                        name: string;
+                        /** @constant */
+                        provider: "cloudflare_ai_gateway";
+                        accountId: string;
+                        gatewayId: string;
                     };
                 };
             };

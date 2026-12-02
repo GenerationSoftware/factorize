@@ -20,6 +20,8 @@ const keys = {
 };
 
 function AgentEditor({ agent, agents, roles, connections, close }: { agent?: Agent; agents: Agent[]; roles: Role[]; connections: Connection[]; close: () => void }) {
+  const [connectionId,setConnectionId] = useState(agent?.connectionId ?? "");
+  const gateway = connections.find(item => item.id === connectionId)?.provider === "cloudflare_ai_gateway";
   const save = useMutation({ mutationFn: async (body: AgentInput) => value(agent
     ? await api.PUT("/api/v1/agents/{agentId}",{ params: { path: { agentId: agent.id } },body: { ...body,revision: agent.revision } })
     : await api.POST("/api/v1/agents",{ body })),
@@ -35,8 +37,8 @@ function AgentEditor({ agent, agents, roles, connections, close }: { agent?: Age
   return <Card><h2 className="mb-4 text-lg font-semibold">{agent ? "Edit Agent" : "New Agent"}</h2>
     <form className="grid gap-4 sm:grid-cols-2" onSubmit={submit}>
       <Label>Name<Input name="name" defaultValue={agent?.name} required maxLength={100} /></Label>
-      <Label>OpenAI model ID<Input name="model" defaultValue={agent?.model} required maxLength={120} /></Label>
-      <Label>Model connection<Select name="connection" required defaultValue={agent?.connectionId ?? ""}><option value="">Select a connection</option>{connections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Label>
+      <Label>Model ID<Input name="model" defaultValue={agent?.model} placeholder={gateway ? "openai/gpt-4.1" : "gpt-4.1"} required maxLength={200} /></Label>
+      <Label>Model connection<Select name="connection" required value={connectionId} onChange={event => setConnectionId(event.target.value)}><option value="">Select a connection</option>{connections.map(item => <option key={item.id} value={item.id}>{item.name} ({item.provider === "cloudflare_ai_gateway" ? "Cloudflare AI Gateway" : "OpenAI"})</option>)}</Select></Label>
       <Label>Workload role<Select name="role" required defaultValue={agent?.roleId ?? ""}><option value="">Select a role</option>{roles.filter(role => !role.archivedAt).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Label>
       <Label className="sm:col-span-2">Instructions<Textarea name="prompt" defaultValue={agent?.prompt} required maxLength={16_000} /></Label>
       <Label className="sm:col-span-2">Built-in skill URIs, one per line<Textarea name="skills" defaultValue={agent?.skills.join("\n")} /></Label>
@@ -53,6 +55,7 @@ function AgentEditor({ agent, agents, roles, connections, close }: { agent?: Age
 }
 
 function TeamSetup({ roles }: { roles: Role[] }) {
+  const [provider,setProvider] = useState<Connection["provider"]>("openai");
   const [editingRole,setEditingRole] = useState<Role>();
   const [roleError,setRoleError] = useState("");
   const destination = useQuery({ queryKey: ["agent-trace-destination"],queryFn: async () => value(await api.GET("/api/v1/agent-trace-destination")) });
@@ -60,12 +63,15 @@ function TeamSetup({ roles }: { roles: Role[] }) {
     spaceId: String(fields.get("spaceId")),project: String(fields.get("project")),apiKey: String(fields.get("apiKey")),
   } })) : value(await api.DELETE("/api/v1/agent-trace-destination")),
     onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ["agent-trace-destination"] }); }, });
-  const connection = useMutation({ mutationFn: async (fields: FormData) => value(await api.POST("/api/v1/agent-connections",{ body: {
-    name: String(fields.get("name")),apiKey: String(fields.get("apiKey")),
-    ...(fields.get("inputPrice") !== "" && fields.get("outputPrice") !== "" ? { pricing: {
-      inputUsdPerMillion: Number(fields.get("inputPrice")),outputUsdPerMillion: Number(fields.get("outputPrice")),
-    } } : {}), } })),
-    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: keys.connections }); }, });
+  const connection = useMutation({ mutationFn: async (fields: FormData) => {
+    const text = (name: string) => String(fields.get(name) ?? "");
+    const inputPrice = text("inputPrice"), outputPrice = text("outputPrice");
+    const pricing = inputPrice && outputPrice ? { inputUsdPerMillion: Number(inputPrice),outputUsdPerMillion: Number(outputPrice) } : undefined;
+    const name = text("name");
+    return value(await api.POST("/api/v1/agent-connections",{ body: provider === "cloudflare_ai_gateway"
+      ? { provider,name,accountId: text("accountId"),gatewayId: text("gatewayId"),apiToken: text("credential"),pricing }
+      : { provider,name,apiKey: text("credential"),pricing } }));
+  }, onSuccess: () => { void queryClient.invalidateQueries({ queryKey: keys.connections }); }, });
   const role = useMutation({ mutationFn: async (body: { name: string; grants: Role["grants"] }) => value(editingRole
     ? await api.PUT("/api/v1/agent-roles/{roleId}",{ params: { path: { roleId: editingRole.id } },body: { ...body,revision: editingRole.revision } })
     : await api.POST("/api/v1/agent-roles",{ body })),
@@ -90,8 +96,16 @@ function TeamSetup({ roles }: { roles: Role[] }) {
         event.preventDefault();
         const form = event.currentTarget;
         connection.mutate(new FormData(form),{ onSuccess: () => form.reset() });
-      }}><h3 className="font-semibold">Add an OpenAI connection</h3>
-        <Label>Connection name<Input name="name" required /></Label><Label>OpenAI API key<Input name="apiKey" type="password" autoComplete="off" required /></Label>
+      }}><h3 className="font-semibold">Add a model connection</h3>
+        <Label>Provider<Select value={provider} onChange={event => setProvider(event.target.value === "cloudflare_ai_gateway" ? "cloudflare_ai_gateway" : "openai")}>
+          <option value="openai">OpenAI</option><option value="cloudflare_ai_gateway">Cloudflare AI Gateway</option>
+        </Select></Label>
+        <Label>Connection name<Input name="name" required /></Label>
+        {provider === "cloudflare_ai_gateway" && <div className="grid gap-2 md:grid-cols-2">
+          <Label>Cloudflare account ID<Input name="accountId" pattern="[a-fA-F0-9]{32}" required /></Label>
+          <Label>Gateway ID<Input name="gatewayId" required /></Label>
+        </div>}
+        <Label>{provider === "cloudflare_ai_gateway" ? "Cloudflare API token" : "OpenAI API key"}<Input key={provider} name="credential" type="password" autoComplete="off" required /></Label>
         <div className="grid gap-2 md:grid-cols-2"><Label>Input USD per million tokens<Input name="inputPrice" type="number" step="any" min={0} /></Label>
           <Label>Output USD per million tokens<Input name="outputPrice" type="number" step="any" min={0} /></Label></div>
         {connection.error && <p role="alert">{connection.error.message}</p>}{connection.isSuccess && <p role="status">Connection saved.</p>}

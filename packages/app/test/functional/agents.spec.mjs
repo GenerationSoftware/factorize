@@ -51,3 +51,27 @@ test("launches and answers an Agent run through the common API", async ({ page, 
   await expect(page.getByRole("heading", { name: "Input required" })).toHaveCount(0);
   expect({ launched, answered }).toEqual({ launched: 1, answered: 1 });
 });
+
+test("configures Cloudflare AI Gateway with its own credential fields", async ({ page, origin }) => {
+  await page.route("**/api/v1/session", route => route.fulfill({ json: { authenticated: true,user: { id: "owner" },
+    team: { id: "team",name: "Team",role: "owner" },capabilities: ["agents:read","agents:assign"] } }));
+  for (const path of ["agents","agent-roles","agent-runs*"]) {
+    await page.route(`**/api/v1/${path}`,route => route.fulfill({ json: { items: [],nextCursor: null } }));
+  }
+  await page.route("**/api/v1/agent-trace-destination",route => route.fulfill({ json: { destination: null } }));
+  const accountId = "a".repeat(32), gatewayId = "agent-test";
+  await page.route("**/api/v1/agent-connections",route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { items: [] } });
+    expect(route.request().postDataJSON()).toEqual({ name: "Gateway fixture",provider: "cloudflare_ai_gateway",accountId,gatewayId,apiToken: "fixture-token" });
+    return route.fulfill({ status: 201,json: { id: agentId,name: "Gateway fixture",provider: "cloudflare_ai_gateway",accountId,gatewayId } });
+  });
+  await page.goto(origin + "/agents");
+  await page.getByText("Configure model connections and workload roles",{ exact: true }).click();
+  await page.getByRole("combobox",{ name: "Provider",exact: true }).selectOption("cloudflare_ai_gateway");
+  await page.getByLabel("Connection name",{ exact: true }).fill("Gateway fixture");
+  await page.getByLabel("Cloudflare account ID",{ exact: true }).fill(accountId);
+  await page.getByLabel("Gateway ID",{ exact: true }).fill(gatewayId);
+  await page.getByLabel("Cloudflare API token",{ exact: true }).fill("fixture-token");
+  await page.getByRole("button",{ name: "Add connection",exact: true }).click();
+  await expect(page.getByText("Connection saved.",{ exact: true })).toBeVisible();
+});

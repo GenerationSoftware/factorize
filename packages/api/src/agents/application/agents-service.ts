@@ -3,6 +3,7 @@ import { D1NativeAccounts } from "../../auth/storage/d1-native-accounts";
 import { encrypt } from "../../crypto";
 import { ServiceError } from "../../service-contract";
 import type { Env, OAuthProps } from "../../types";
+import { directModelId, gatewayModelId } from "../api/contracts";
 import type { AgentInput, ConnectionInput, InputResponse, RoleInput, TraceDestinationInput } from "../api/contracts";
 import { concurrentRunsPerTenant, D1Agents, runDetails, taskDetails, terminal, type AgentRun, type RunState } from "../storage/d1-agents";
 import { snapshotBuiltinSkill } from "./skill-snapshot";
@@ -42,6 +43,9 @@ export class AgentsService {
   private async configuration(input: AgentInput) {
     const [role, connection] = await Promise.all([this.store.role(input.roleId),this.store.connection(input.connectionId)]);
     if (!role || role.archivedAt || !connection) throw missing();
+    if (connection.provider === "cloudflare_ai_gateway" ? !gatewayModelId.test(input.model) : !directModelId.test(input.model)) {
+      throw new ServiceError(400,"invalid_model","Enter a model ID for the selected connection. AI Gateway requires a provider-qualified model ID.");
+    }
     const skills = new Set(input.skills);
     try { for (const uri of skills) snapshotBuiltinSkill(uri); }
     catch { throw new ServiceError(400,"invalid_skill","Select published built-in skill URIs."); }
@@ -116,7 +120,8 @@ export class AgentsService {
   async connections() { await this.authorize("agents:read"); return { items: await this.store.connections() }; }
   async createConnection(input: ConnectionInput) {
     await this.authorizeOwner("agents:assign");
-    return this.store.createConnection(input.name,await encrypt(input.apiKey,this.env.CREDENTIAL_ENCRYPTION_KEY),input.pricing);
+    const secret = input.provider === "cloudflare_ai_gateway" ? input.apiToken : input.apiKey;
+    return this.store.createConnection(input,await encrypt(secret,this.env.CREDENTIAL_ENCRYPTION_KEY));
   }
   async traceDestination() { await this.authorizeOwner("agents:assign"); return { destination: await this.store.traceDestination() }; }
   async setTraceDestination(input: TraceDestinationInput) {

@@ -43,7 +43,7 @@ export const agentRoutes = [
     { parameters: roleId, ownerSession: true, query: revisionQuery }),
   route("GET","/api/v1/agent-connections","agents:read",documentation("List Agent model connections",z.object({ items: z.array(connectionView) })),
     service => service.agents.connections()),
-  route("POST","/api/v1/agent-connections","agents:assign",documentation("Create an OpenAI model connection",connectionView,201),
+  route("POST","/api/v1/agent-connections","agents:assign",documentation("Create an Agent model connection",connectionView,201),
     (service,{ body }) => service.agents.createConnection(body), { body: connectionInput, ownerSession: true, maxBodyBytes: 8192 }),
   route("GET","/api/v1/agents/{agentId}/events","agents:read",documentation("List the Events that launch an Agent",z.object({ items: z.array(eventLaunchInput) })),
     (service,{ params }) => service.agents.eventBindings(params.agentId), { parameters: agentId }),

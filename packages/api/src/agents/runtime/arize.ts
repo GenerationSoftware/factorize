@@ -41,7 +41,7 @@ export function traceBody(run: AgentRun,project: string) {
     "llm.token_count.prompt": usage.inputTokens,"llm.token_count.completion": usage.outputTokens,
     ...(usage.costUsd === null ? {} : { "llm.cost.total": usage.costUsd, "factorize.cost.source": usage.costSource ?? "catalog" }),
   });
-  for (const call of state.modelCalls ?? []) span("OpenAI model","LLM",call.startedAt,call.startedAt+call.durationMs,call.failed,{
+  for (const call of state.modelCalls ?? []) span("Model inference","LLM",call.startedAt,call.startedAt+call.durationMs,call.failed,{
     "llm.model_name": snapshot.agent.model,"llm.token_count.prompt": call.inputTokens,"llm.token_count.completion": call.outputTokens,
   });
   for (const tool of state.tools) {

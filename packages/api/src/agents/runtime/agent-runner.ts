@@ -58,6 +58,9 @@ export class AgentRunner extends DurableObject<Env> {
     if (!connection) throw new Error("Model connection is unavailable");
     const secret = await decrypt(connection.encrypted_key,this.env.CREDENTIAL_ENCRYPTION_KEY);
     const prices = connection.pricing ? JSON.parse(connection.pricing) as { inputUsdPerMillion: number; outputUsdPerMillion: number } : undefined;
+    const gateway = connection.provider === "cloudflare_ai_gateway" ? {
+      accountId: connection.accountId,gatewayId: connection.gatewayId,modelId: run.snapshot.agent.model,
+    } : undefined;
     const models = await agentModels(secret,minimum => this.reserveTokens(minimum),async (message,reserved) => {
       // Prefer measured usage. Keep the reservation on a call with unknown usage.
       if (message.usage.totalTokens > 0) {
@@ -68,14 +71,14 @@ export class AgentRunner extends DurableObject<Env> {
         const { usage } = state;
         const inputTokens = message.usage.input + message.usage.cacheRead + message.usage.cacheWrite;
         const outputTokens = message.usage.output;
+        const costSource = prices ? "configured" : message.usage.cost.totalFromProvider ? "provider" : gateway ? undefined : "catalog";
         const cost = prices ? (inputTokens*prices.inputUsdPerMillion + outputTokens*prices.outputUsdPerMillion)/1_000_000 : message.usage.cost.total;
         const modelCalls = [...(state.modelCalls ?? []), { startedAt: message.timestamp,durationMs: message.durationMs ?? 0,
           inputTokens,outputTokens,failed: message.stopReason === "error" || message.stopReason === "aborted" }].slice(-50);
-        const costSource = prices ? "configured" : message.usage.cost.totalFromProvider ? "provider" : "catalog";
         return { ...state,modelCalls,usage: { inputTokens: usage.inputTokens + inputTokens,outputTokens: usage.outputTokens + outputTokens,
-          costUsd: message.usage.totalTokens > 0 ? (usage.costUsd ?? 0) + cost : usage.costUsd,costSource } };
+          costUsd: message.usage.totalTokens > 0 && costSource ? (usage.costUsd ?? 0) + cost : usage.costUsd,costSource } };
       });
-    });
+    },gateway);
     const registry = createRegistry();
     registry.install(await skills([await snapshotManifest(run.snapshot.skills)]));
     registry.install({ name: "factorize", tools: [

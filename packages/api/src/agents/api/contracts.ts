@@ -16,20 +16,33 @@ export const roleInput = z.object({ name, grants: z.array(agentGrant).max(100) }
 export const roleUpdate = roleInput.extend(revision.shape);
 export const roleView = roleInput.extend({ id: z.uuid(), revision: z.number().int(), archivedAt: timestamp.nullable() });
 const price = z.number().finite().nonnegative().max(10000);
-export const connectionInput = z.object({ name, apiKey: z.string().trim().min(8).max(1024),
-  pricing: z.object({ inputUsdPerMillion: price,outputUsdPerMillion: price }).optional(), }).strict();
+const pricing = z.object({ inputUsdPerMillion: price,outputUsdPerMillion: price }).optional();
+const gatewayFields = {
+  accountId: z.string().trim().regex(/^[a-f0-9]{32}$/i),
+  gatewayId: z.string().trim().regex(/^[a-zA-Z0-9_-]+$/).max(100),
+};
+export const connectionInput = z.union([
+  z.object({ provider: z.literal("openai").optional(),name,apiKey: z.string().trim().min(8).max(1024),pricing }).strict(),
+  z.object({ provider: z.literal("cloudflare_ai_gateway"),name,...gatewayFields,
+    apiToken: z.string().trim().min(8).max(1024).regex(/^\S+$/),pricing }).strict(),
+]);
+export const connectionView = z.discriminatedUnion("provider",[
+  z.object({ id: z.uuid(),name,provider: z.literal("openai") }),
+  z.object({ id: z.uuid(),name,provider: z.literal("cloudflare_ai_gateway"),...gatewayFields }),
+]);
+export const directModelId = /^[a-zA-Z0-9._-]+$/;
+export const gatewayModelId = /^(?:@cf\/)?[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/;
 export const traceDestinationInput = z.object({ spaceId: z.string().trim().min(1).max(256).regex(/^[a-zA-Z0-9_+=/-]+$/),
   project: name,apiKey: z.string().trim().min(8).max(1024) }).strict();
 export const traceDestinationView = traceDestinationInput.omit({ apiKey: true });
 export const traceExportView = z.object({ state: z.enum(["pending","sending","accepted","partial","failed","disabled"]),
   rejectedSpans: z.string().optional(),httpStatus: z.number().int().optional(), });
-export const connectionView = z.object({ id: z.uuid(), name });
 
 export const agentInput = z.object({
   name,
   prompt: z.string().trim().min(1).max(16_000),
   connectionId: z.uuid(),
-  model: z.string().trim().regex(/^[a-zA-Z0-9._-]+$/).max(120),
+  model: z.string().trim().max(200).refine(id => directModelId.test(id) || gatewayModelId.test(id),"Invalid model ID"),
   roleId: z.uuid(),
   skills: z.array(z.string().max(250)).max(20),
   exportTrace: z.boolean().optional(),
