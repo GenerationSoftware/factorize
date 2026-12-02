@@ -1,3 +1,4 @@
+import { D1Totp } from "../application/d1-totp";
 import { appConfig, googleConfig, signingConfig } from "../../config/runtime";
 import { beginTotpEnrollment, beginTotpLogin, clearTotpEnrollCookie, clearTotpLoginCookie, disableTotp, enableTotp, finishTotpLogin, totpStatus } from "../application/totp";
 import { clearGoogleCookie, finishGooglePassword, finishGoogleSignIn, googleEnabled, googlePending, googleUsernameAvailable, redeemGoogleCallback, requestGoogleEmail, startGoogleSignIn, verifyGoogleEmail, type GoogleIdentity } from "../application/google-sign-in";
@@ -298,10 +299,28 @@ export async function executeAuth(action: AuthAction, request: Request, env: Env
 
 async function executeD1Auth(db: D1Database, action: AuthAction, request: Request, env: Env, input: Record<string, unknown>) {
   const repo = new D1NativeAccounts(db, env);
+  const totp = new D1Totp(db, env);
   const unavailable = () => authJson({ error: { code: "unavailable", message: "This authentication method is temporarily unavailable." } }, 503);
   if (input.connection) return unavailable();
 
+  async function signedIn(identity: GoogleIdentity, returnTo: string) {
+    const challenge = await totp.beginLogin(identity,returnTo);
+    if (challenge === false) return failure(429, "Too many two-factor requests. Wait five minutes and try again.");
+    if (challenge === null) return issueSession(env,identity,{ ok: true, returnTo });
+    const response = authJson({ ok: true, returnTo: "/auth/two-factor" });
+    response.headers.append("Set-Cookie",sessionCookie(env,"",0));
+    response.headers.append("Set-Cookie",challenge);
+    return response;
+  }
+
   switch (action) {
+    case "totp-challenge": {
+      const result = await totp.finishLogin(request,authInputs.totpCode.parse(input).code);
+      if ("status" in result) return failure(result.status,result.message);
+      const response = await issueSession(env,result.identity,{ ok: true, returnTo: result.returnTo });
+      response.headers.append("Set-Cookie",clearTotpLoginCookie(env));
+      return response;
+    }
     case "google-available": return authJson({ enabled: false });
     case "signup": {
       const { email, username, password } = authInputs.signup.parse(input);
@@ -318,7 +337,7 @@ async function executeD1Auth(db: D1Database, action: AuthAction, request: Reques
     case "reset": {
       const row = action === "verification" ? await repo.verify(authInputs.verify.parse(input).token)
         : await repo.reset(authInputs.reset.parse(input).token, String(input.password));
-      return row ? issueSession(env, d1Identity(row), { ok: true, returnTo: "/settings/profile" })
+      return row ? signedIn(d1Identity(row), "/settings/profile")
         : failure(400, "The link is invalid or expired.");
     }
     case "login": {
@@ -326,14 +345,19 @@ async function executeD1Auth(db: D1Database, action: AuthAction, request: Reques
       const row = await repo.login(email, password);
       if (!row) return failure(401, "Invalid username, email, or password.");
       if (!row.email_verified) return failure(403, "Verify your email before signing in. You can resend the verification email below.");
-      return issueSession(env, d1Identity(row), { ok: true, returnTo: returnTo ? safeReturnTo(returnTo) : "/settings/profile" });
+      return signedIn(d1Identity(row), returnTo ? safeReturnTo(returnTo) : "/settings/profile");
     }
     case "logout": {
       await revokeBrowserSession(request, env);
       const response = authJson({ ok: true });
+      response.headers.append("Set-Cookie", clearTotpLoginCookie(env));
       response.headers.append("Set-Cookie", sessionCookie(env, "", 0));
       return response;
     }
+    case "totp-status":
+    case "totp-begin":
+    case "totp-enable":
+    case "totp-disable":
     case "session":
     case "profile":
     case "profile-update":
@@ -348,6 +372,24 @@ async function executeD1Auth(db: D1Database, action: AuthAction, request: Reques
         team: { id: row.tenant_id, name: null, role: "owner" }, capabilities: ["triggers:read", "triggers:write"],
         hasPassword: true, googleManagedRecovery: false, expiresAt: new Date(session.exp * 1000).toISOString(),
       }));
+      if (action === "totp-status") return authJson(await totp.status(session));
+      if (action === "totp-begin") {
+        const result = await totp.beginEnrollment(session,row.password_hash,authInputs.totpBegin.parse(input).password);
+        if ("status" in result) return failure(result.status,result.message);
+        const response = authJson({secret:result.secret,uri:result.uri});
+        response.headers.append("Set-Cookie",result.cookie);
+        return response;
+      }
+      if (action === "totp-enable" || action === "totp-disable") {
+        const result = action === "totp-enable"
+          ? await totp.enable(request,session,authInputs.totpEnroll.parse(input).code)
+          : await totp.disable(session,row.password_hash,authInputs.totpDisable.parse(input));
+        if ("status" in result) return failure(result.status,result.message);
+        const response = await issueSession(env,result.identity,
+          "recoveryCodes" in result ? { ok: true, recoveryCodes: result.recoveryCodes } : { ok: true });
+        response.headers.append("Set-Cookie",clearTotpEnrollCookie(env));
+        return response;
+      }
       if (action === "password") {
         const { currentPassword, password } = authInputs.change.parse(input);
         if (!await repo.changePassword(row, currentPassword, password)) return failure(401, "Current password is incorrect.");

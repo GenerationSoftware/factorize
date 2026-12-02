@@ -1,3 +1,4 @@
+import { pruneD1Totp } from "../auth/application/d1-totp";
 import { pruneCloudflareOAuth } from "../integrations/providers/cloudflare-oauth";
 
 import { pruneTotp } from "../auth/application/totp";
@@ -22,6 +23,7 @@ export async function runScheduledMaintenance(env: Env) {
         env.DB.prepare("DELETE FROM auth_verification_tokens WHERE expires_at<=?1").bind(now),
         env.DB.prepare("DELETE FROM auth_password_reset_tokens WHERE expires_at<=?1").bind(now),
       ]);
+      await pruneD1Totp(env.DB,now);
       if (env.SCHEDULER) await env.SCHEDULER.get(env.SCHEDULER.idFromName("global")).fetch("https://scheduler/wake", { method: "POST" });
       return;
     }

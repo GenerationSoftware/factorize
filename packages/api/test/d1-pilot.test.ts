@@ -1,3 +1,4 @@
+import { totpAt } from "../src/auth/application/totp-crypto";
 import { fileURLToPath } from "node:url";
 import { readD1Migrations } from "@cloudflare/vitest-pool-workers/config";
 import { Miniflare } from "miniflare";
@@ -141,7 +142,7 @@ it("creates, verifies, signs in, resets and signs out a D1 account through REST"
   const env = {
     DB: db, APP_ORIGIN: origin, SESSION_SIGNING_SECRET: "test-session-secret",
     POSTMARK_SERVER_TOKEN: "test-postmark-token", POSTMARK_FROM_EMAIL: "auth@example.test",
-    POSTMARK_MESSAGE_STREAM: "outbound",
+    POSTMARK_MESSAGE_STREAM: "outbound", TOTP_ENCRYPTION_KEY: btoa("t".repeat(32)),
   } as Env;
   const sent: URL[] = [];
   const fetch = globalThis.fetch;
@@ -191,6 +192,57 @@ it("creates, verifies, signs in, resets and signs out a D1 account through REST"
     const cookie = loggedIn.headers.get("set-cookie")!.split(";")[0];
     expect((await call("/api/v1/auth/logout", {}, cookie)).status).toBe(200);
     expect(await (await call("/api/v1/session", undefined, cookie)).json()).toEqual({ authenticated: false });
+
+    const newLogin = await call("/api/v1/auth/login", { email: details.email, password: reset.password });
+    const sessionCookie = (response: Response) => response.headers.getSetCookie()
+      .find(value => value.startsWith("factorize_session="))!.split(";")[0];
+    const totpCookie = (response: Response, purpose: string) => response.headers.getSetCookie()
+      .find(value => value.startsWith("__Host-factorize_totp_" + purpose + "="))!.split(";")[0];
+    const ownerCookie = sessionCookie(newLogin);
+    const start = await call("/api/v1/auth/two-factor/enrollment", { password: reset.password }, ownerCookie);
+    expect(start.status).toBe(200);
+    const { secret } = await start.json() as { secret: string };
+    const code = await totpAt(secret, Math.floor(Date.now() / 30000) + 1);
+    const enrollmentCookie = ownerCookie + "; " + totpCookie(start,"enroll");
+    const enables = await Promise.all([
+      call("/api/v1/auth/two-factor/enable", { code }, enrollmentCookie),
+      call("/api/v1/auth/two-factor/enable", { code }, enrollmentCookie),
+    ]);
+    expect(enables.map(response => response.status).sort()).toEqual([200,400]);
+    const enabled = enables.find(response => response.ok)!;
+    const { recoveryCodes } = await enabled.json() as { recoveryCodes: string[] };
+    expect(recoveryCodes).toHaveLength(10);
+    expect(await (await call("/api/v1/session", undefined, ownerCookie)).json()).toEqual({ authenticated: false });
+    expect(await (await call("/api/v1/auth/two-factor", undefined, sessionCookie(enabled))).json())
+      .toMatchObject({ enabled: true, available: true });
+
+    const challenge = await call("/api/v1/auth/login", { email: details.email, password: reset.password });
+    expect(await challenge.json()).toMatchObject({ returnTo: "/auth/two-factor" });
+    const challengeCookie = totpCookie(challenge,"login");
+    expect((await call("/api/v1/auth/two-factor/challenge", { code }, challengeCookie)).status).toBe(401);
+    const recovery = {code:recoveryCodes[0]};
+    const completions = await Promise.all([
+      call("/api/v1/auth/two-factor/challenge",recovery,challengeCookie),
+      call("/api/v1/auth/two-factor/challenge",recovery,challengeCookie),
+    ]);
+    expect(completions.filter(response => response.ok)).toHaveLength(1);
+    const completed = sessionCookie(completions.find(response => response.ok)!);
+    expect(await db.prepare("SELECT count(*) AS n FROM native_totp_recovery").first("n")).toBe(9);
+
+    await call("/api/v1/auth/password-reset/request", { email: details.email });
+    const resetWithFactor = await call("/api/v1/auth/password-reset/complete",
+      { token: sent[2].searchParams.get("token"), password: "third-password" });
+    expect(await resetWithFactor.json()).toMatchObject({ returnTo: "/auth/two-factor" });
+    expect(await (await call("/api/v1/session", undefined, completed)).json()).toEqual({ authenticated: false });
+    const rescued = await call("/api/v1/auth/two-factor/challenge",
+      { code: recoveryCodes[1] }, totpCookie(resetWithFactor,"login"));
+    expect(rescued.status).toBe(200);
+    const disabled = await call("/api/v1/auth/two-factor/disable",
+      { password: "third-password", code: recoveryCodes[2] }, sessionCookie(rescued));
+    expect(disabled.status).toBe(200);
+    expect(await (await call("/api/v1/auth/two-factor", undefined, sessionCookie(disabled))).json())
+      .toMatchObject({ enabled: false });
+
   } finally {
     mail.mockRestore();
   }
