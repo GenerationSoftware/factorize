@@ -1,3 +1,4 @@
+import type { D1IntegrationChange } from "./d1-integration-impact";
 import type { OAuthProps } from "../../types";
 
 type Owner = Pick<OAuthProps, "tenantId" | "userId" | "sessionVersion">;
@@ -50,14 +51,17 @@ export class D1CloudflareConnections {
       .bind(this.tenant,id).first<{ encrypted_credentials: string | null }>();
   }
 
-  async disconnect(id: string, stamp: string) {
-    const key = [this.tenant,id,stamp] as const;
-    const [, removed] = await this.db.batch([
+  async disconnect(id: string, stamp: string, change: D1IntegrationChange) {
+    const key = [this.tenant,id,stamp,change.mark] as const;
+    const guard = change.guard("?1","?4");
+    const [,, removed] = await this.db.batch([
+      change.claim("EXISTS(SELECT 1 FROM cloudflare_connections WHERE tenant_id=?1 AND id=?4 AND encrypted_credentials=?5)", id,stamp),
       this.db.prepare(`DELETE FROM cloudflare_oauth_attempts WHERE tenant_id=?1 AND EXISTS (
-        SELECT 1 FROM cloudflare_connections WHERE ${ownedConnection} AND account_id IS NULL AND encrypted_credentials=?3
+        SELECT 1 FROM cloudflare_connections WHERE ${ownedConnection} AND account_id IS NULL AND encrypted_credentials=?3 AND ${guard}
       )`).bind(...key),
       this.db.prepare(`UPDATE cloudflare_connections SET encrypted_credentials=NULL,refresh_claim=NULL,refresh_deadline=NULL
-        WHERE ${ownedConnection} AND encrypted_credentials=?3 RETURNING id`).bind(...key),
+        WHERE ${ownedConnection} AND encrypted_credentials=?3 AND ${guard} RETURNING id`).bind(...key),
+      ...change.finish(),
     ]);
     return removed.results.length > 0;
   }

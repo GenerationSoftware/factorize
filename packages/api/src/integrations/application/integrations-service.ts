@@ -1,3 +1,4 @@
+import { inspectD1IntegrationImpact } from "../storage/d1-integration-impact";
 import { D1CloudflareConnections } from "../storage/d1-cloudflare-connections";
 import { hmac } from "../../crypto";
 import { D1BearerConnections } from "../../credentials/storage/d1-bearer-connections";
@@ -57,25 +58,26 @@ export class IntegrationsService {
     return new D1BearerConnections(db, this.auth.tenantId, signingConfig(this.env).credentialKey);
   }
 
-  private async d1CloudflarePreview(repository: D1CloudflareConnections, id: string) {
+  private async d1CloudflarePreview(db:D1Database,repository: D1CloudflareConnections, id: string) {
     const current = await repository.removalStamp(id);
     const stamp = current?.encrypted_credentials;
     if (!stamp) throw new ServiceError(404, "not_found", "Integration not found.");
-    return { stamp, preview: await this.d1RemovalPreview("cloudflare", id, stamp) };
+    return { stamp, ...await this.d1RemovalPreview(db,"cloudflare",id,stamp) };
   }
 
-  private async d1RemovalPreview(kind: "bearer" | "cloudflare", id: string, stamp: string | number) {
-    const { tenantId, userId, sessionVersion } = this.auth;
-    const fingerprint = await hmac(JSON.stringify([tenantId, userId, sessionVersion, kind, id, stamp]),
+  private async d1RemovalPreview(db:D1Database,kind:"bearer"|"cloudflare",id:string,stamp:string|number) {
+    const {tenantId,userId,sessionVersion}=this.auth;
+    const {evidence,change,...impact}=await inspectD1IntegrationImpact(db,tenantId,{kind,id});
+    const fingerprint=await hmac(JSON.stringify([tenantId,userId,sessionVersion,kind,id,stamp,evidence,impact]),
       signingConfig(this.env).sessionSecret);
-    return { fingerprint, needsConfirmation: false, sources: [], lookups: [], workloads: [], clients: [], pausedEvents: [] };
+    return {change,preview:{fingerprint,sources:[],...impact}};
   }
 
-  private async d1BearerPreview(repository: D1BearerConnections, id: string) {
-    const collection = await repository.list();
-    const record = collection.integrations.find(integration => integration.id === id);
-    if (!record) throw new ServiceError(404, "not_found", "Integration not found.");
-    return { record, revision: collection.revision, preview: await this.d1RemovalPreview("bearer", id, collection.revision) };
+  private async d1BearerPreview(db:D1Database,repository:D1BearerConnections,id:string) {
+    const collection=await repository.list();
+    const record=collection.integrations.find(integration=>integration.id===id);
+    if(!record)throw new ServiceError(404,"not_found","Integration not found.");
+    return {record,revision:collection.revision,...await this.d1RemovalPreview(db,"bearer",id,collection.revision)};
   }
 
   private async bearerWrite(input: { id: string; expectedRevision: number; idempotencyKey: string; name: string; origin: string; description: string | null; token?: string; operation: "upsert" | "delete" }, mode: "create" | "update") {
@@ -152,9 +154,7 @@ export class IntegrationsService {
       const repository = new D1CloudflareConnections(this.env.DB, this.auth.tenantId);
       const row = await repository.removalStamp(id);
       if (!row) throw new ServiceError(404, "not_found", "Integration not found.");
-      if (row.encrypted_credentials && !await repository.disconnect(id, row.encrypted_credentials)) {
-        throw new ServiceError(409, "conflict", "The Cloudflare connection changed.");
-      }
+      if (row.encrypted_credentials) await this.confirmRemoval({kind:"cloudflare",id});
       return { ok: true as const };
     }
     try { await this.removal().confirm({kind:"cloudflare",id}); }
@@ -182,9 +182,9 @@ export class IntegrationsService {
     const target = integrationRemovalTarget.parse(input);
     if (this.env.DB) {
       if (target.kind === "cloudflare") {
-        return (await this.d1CloudflarePreview(new D1CloudflareConnections(this.env.DB, this.auth.tenantId), target.id)).preview;
+        return (await this.d1CloudflarePreview(this.env.DB,new D1CloudflareConnections(this.env.DB, this.auth.tenantId), target.id)).preview;
       }
-      if (target.kind === "bearer") return (await this.d1BearerPreview(this.d1Bearer(this.env.DB), target.id)).preview;
+      if (target.kind === "bearer") return (await this.d1BearerPreview(this.env.DB,this.d1Bearer(this.env.DB),target.id)).preview;
       return new D1ProviderRemoval(this.env.DB,this.auth,signingConfig(this.env).sessionSecret).preview(target);
     }
     return this.removal().preview(target);
@@ -201,15 +201,17 @@ export class IntegrationsService {
       const conflict = () => new ServiceError(409, "conflict", "Integration impact changed. Review a new preview before removing it.");
       if (target.kind === "cloudflare") {
         const repository = new D1CloudflareConnections(this.env.DB, this.auth.tenantId);
-        const { stamp, preview } = await this.d1CloudflarePreview(repository, target.id);
-        if (confirmation?.fingerprint !== preview.fingerprint || !await repository.disconnect(target.id, stamp)) throw conflict();
+        const {stamp,preview,change}=await this.d1CloudflarePreview(this.env.DB,repository,target.id);
+        if ((confirmation && confirmation.fingerprint!==preview.fingerprint) || (preview.needsConfirmation && !confirmation?.confirmImpact)
+          || !await repository.disconnect(target.id,stamp,change)) throw conflict();
         return { deleted: true };
       }
       if (target.kind === "bearer") {
         const repository = this.d1Bearer(this.env.DB);
-        const { record, revision, preview } = await this.d1BearerPreview(repository, target.id);
-        if (confirmation?.fingerprint !== preview.fingerprint) throw conflict();
-        try { await repository.removeAtRevision(record, revision); }
+        const {record,revision,preview,change}=await this.d1BearerPreview(this.env.DB,repository,target.id);
+        if ((confirmation && confirmation.fingerprint!==preview.fingerprint) || (preview.needsConfirmation && !confirmation?.confirmImpact))
+          throw conflict();
+        try { await repository.removeAtRevision(record,revision,change); }
         catch (error) {
           if (error instanceof StaleIntegrationRevisionError || (error instanceof ServiceError && error.status === 404)) throw conflict();
           throw error;
@@ -345,8 +347,13 @@ export class IntegrationsService {
     await this.authorizeOwnerSession("integrations:write");
     try {
       if (this.env.DB) {
-        const result = await this.d1Bearer(this.env.DB).remove(id, input.expectedRevision, input.idempotencyKey);
-        return { id, deleted: true as const, ...result };
+        const repository=this.d1Bearer(this.env.DB);
+        const replay=await repository.replayDelete(id,input.idempotencyKey);
+        if (replay) return {id,deleted:true as const,...replay};
+        const {preview,change}=await this.d1BearerPreview(this.env.DB,repository,id);
+        if(preview.needsConfirmation)throw new ServiceError(409,"conflict","Review the integration removal preview before confirming its impact.");
+        const result=await repository.remove(id,input.expectedRevision,input.idempotencyKey,change);
+        return {id,deleted:true as const,...result};
       }
       const result = await this.removal().confirm({kind:"bearer",id},undefined,input);
       return {id,deleted:true as const,...result.journal!};

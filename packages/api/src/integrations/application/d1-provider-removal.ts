@@ -1,3 +1,4 @@
+import { inspectD1IntegrationImpact } from "../storage/d1-integration-impact";
 import { hmac } from "../../crypto";
 import { ServiceError } from "../../service-contract";
 import type { OAuthProps } from "../../types";
@@ -45,8 +46,9 @@ export class D1ProviderRemoval {
         identifier = tailPrefix + id;
         break;
       default:
-        throw new ServiceError(503,"unavailable","This integration cannot be removed during the database migration.");
+        throw new ServiceError(400,"invalid_request","Unsupported integration removal target.");
     }
+    const impact=await inspectD1IntegrationImpact(this.db,this.owner.tenantId,target);
     type Source = {id:string;triggerId:string;triggerName:string;eventId:string;eventName:string;sourceName:string;deleteTrigger:number};
     type Snapshot = {stamp:string;version:string};
     const [credential,sourceRows,paused] = await this.db.batch<Snapshot & Source & {name:string}>([
@@ -72,9 +74,11 @@ export class D1ProviderRemoval {
     if (!snapshot) throw new ServiceError(404,"not_found","Integration not found.");
     const sources = sourceRows.results.map(row=>({...row,deleteTrigger:row.deleteTrigger===1}));
     const fingerprint = await hmac(JSON.stringify([this.owner.tenantId,this.owner.userId,this.owner.sessionVersion,
-      target.kind,identifier,snapshot.stamp,snapshot.version]),this.secret);
-    return {identifier,snapshot,preview:{fingerprint,needsConfirmation:sources.length>0,sources,lookups:[],workloads:[],clients:[],
-      pausedEvents:paused.results.map(row=>({id:row.id,name:row.name}))}};
+      target.kind,identifier,snapshot.stamp,snapshot.version,impact.evidence]),this.secret);
+    const pausedEvents=new Map([...impact.pausedEvents,...paused.results.map(row=>({id:row.id,name:row.name}))].map(row=>[row.id,row]));
+    return {identifier,snapshot,change:impact.change,preview:{fingerprint,needsConfirmation:sources.length>0||impact.needsConfirmation,
+      sources,lookups:impact.lookups,workloads:impact.workloads,clients:impact.clients,pausedEvents:[...pausedEvents.values()]}};
+
   }
 
   async preview(target:IntegrationRemovalTarget) {
@@ -82,7 +86,7 @@ export class D1ProviderRemoval {
   }
 
   async confirm(target:IntegrationRemovalTarget,confirmation?:{fingerprint:string;confirmImpact:boolean}) {
-    const {identifier,snapshot,preview} = await this.inspect(target);
+    const {identifier,snapshot,preview,change} = await this.inspect(target);
     if ((confirmation && preview.fingerprint!==confirmation.fingerprint) ||
         (preview.needsConfirmation&&!confirmation?.confirmImpact)) throw conflict();
     const tenant = this.owner.tenantId, claim = crypto.randomUUID(), now = Date.now();
@@ -100,9 +104,12 @@ export class D1ProviderRemoval {
         ? [this.db.prepare(`DELETE FROM github_pending_verifications WHERE (tenant_id,installation_id)=(?1,?2) AND ${claimed}`).bind(...key)]
         : []),
     ];
-    const [removed] = await this.db.batch([
+    const idCondition=github?"installation_id=?4":"kind=?4";
+    const [,removed] = await this.db.batch([
+      change.claim(`EXISTS(SELECT 1 FROM ${connection} WHERE tenant_id=?1 AND ${idCondition} AND ${stamp}=?5)`,identifier,snapshot.stamp),
       this.db.prepare(`UPDATE ${connection} SET removal_claim=?3 WHERE ${select}
-        AND ${stamp}=?4 AND ${version}=?5 RETURNING tenant_id`).bind(...key,snapshot.stamp,snapshot.version),
+        AND ${stamp}=?4 AND ${change.guard("?1","?5")} RETURNING tenant_id`)
+        .bind(...key,snapshot.stamp,change.mark),
       this.db.prepare(`DELETE FROM triggers AS t WHERE t.tenant_id=?1 AND ${affected} AND ${claimed}
         AND NOT EXISTS(SELECT 1 FROM json_each(t.sources) source WHERE NOT ${targetSource})`).bind(...key),
       this.db.prepare(`UPDATE triggers AS t SET
@@ -111,6 +118,7 @@ export class D1ProviderRemoval {
         WHERE t.tenant_id=?1 AND ${affected} AND ${claimed}`).bind(...key,now),
       ...cleanup,
       this.db.prepare(`DELETE FROM ${connection} WHERE ${select} AND removal_claim=?3`).bind(...key),
+      ...change.finish(),
     ]);
     if (!removed.results.length) throw conflict();
     return {deleted:true as const};

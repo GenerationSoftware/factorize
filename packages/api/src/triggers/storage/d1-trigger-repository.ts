@@ -10,7 +10,7 @@ type StoredTrigger = {
 };
 
 const validProviders = (parameter: string) => `NOT EXISTS(SELECT 1 FROM json_each(${parameter}) source
-  WHERE source.value->>'kind'='webhook'
+  WHERE source.value->>'kind'='webhook' AND NOT (source.value->>'$.config.provider'='cloudflareTail' AND source.value->>'enabled'=0)
     AND NOT EXISTS (SELECT 1 FROM provider_connections c WHERE c.tenant_id=?1 AND c.kind=source.value->>'$.config.provider')
     AND NOT EXISTS (SELECT 1 FROM github_installations g WHERE g.tenant_id=?1 AND source.value->>'$.config.provider'='github'
       AND g.installation_id=source.value->>'$.config.installationId'))`;
@@ -33,9 +33,6 @@ export class D1TriggerRepository implements TriggerRepository {
   }
 
   private async serializeSources(sources: TriggerSource[]) {
-    if (sources.some(source => source.kind === "webhook" && !["linear","clickup","github"].includes(String(source.config.provider)))) {
-      throw new ServiceError(503, "unavailable", "Webhook sources are temporarily unavailable.");
-    }
     if (new Set(sources.map(source => source.slug)).size !== sources.length) {
       throw new ServiceError(400, "invalid_request", "Trigger source names must be unique.");
     }

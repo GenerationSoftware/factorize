@@ -86,7 +86,7 @@ function providerOptions(env: Env): OAuthProviderOptions<Env> { return {
   scopesSupported: env.DB ? d1OAuthScopes : oauthScopes, allowImplicitFlow: false, allowPlainPKCE: false,
   accessTokenTTL: 3600, refreshTokenTTL: 2_592_000,
   clientIdMetadataDocumentEnabled: true,
-  resourceMetadata: { resource: `${appConfig(env).origin}/mcp`, authorization_servers: [appConfig(env).origin], scopes_supported: env.DB ? d1OAuthScopes : [...AGENT_SCOPES], bearer_methods_supported: ["header"], resource_name: "Factorize triggers" },
+  resourceMetadata: { resource: `${appConfig(env).origin}/mcp`, authorization_servers: [appConfig(env).origin], scopes_supported: env.DB ? d1OAuthScopes : [...AGENT_SCOPES], bearer_methods_supported: ["header"], resource_name: "Factorize" },
 }; }
 export function provider(env: Env) { return new OAuthProvider<Env>(providerOptions(env)); }
 

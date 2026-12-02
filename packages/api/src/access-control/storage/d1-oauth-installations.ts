@@ -1,6 +1,7 @@
 import type { OAuthProps } from "../../types";
+import { AGENT_SCOPES, isIntegrationScope } from "../domain/scopes";
 
-export const d1OAuthScopes = ["triggers:read", "triggers:write", "integrations:read", "integrations:write"];
+export const d1OAuthScopes: string[] = [...AGENT_SCOPES];
 export type D1Installation = {
   id: string; tenant_id: string; user_id: string; client_id: string; redirect_uri: string;
   active_grant_id: string | null; active_session_version: number | null; selected_scopes: string; active_scopes: string;
@@ -8,7 +9,7 @@ export type D1Installation = {
 };
 
 export function oauthScopesFromJson(value: string): string[] {
-  return (JSON.parse(value) as string[]).filter(scope => d1OAuthScopes.includes(scope));
+  return (JSON.parse(value) as string[]).filter(scope => d1OAuthScopes.includes(scope) || isIntegrationScope(scope));
 }
 
 export async function inspectD1OAuthGrant(db: D1Database, auth: OAuthProps, grantId: string) {

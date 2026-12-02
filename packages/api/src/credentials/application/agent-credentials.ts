@@ -75,7 +75,7 @@ export async function resolveAgentCredential(env: Env, tenantId: string, kind: s
     } else if (github) {
       const installationId = Number(github[1]);
       if (!Number.isSafeInteger(installationId)) return null;
-      const resolved = await resolveProviderCredentials({database: databaseFor(env), env, tenantId: tenantId, githubInstallationIds: [installationId], linearSelected: false});
+      const resolved = await resolveProviderCredentials({env, tenantId, githubInstallationIds: [installationId], linearSelected: false});
       const credential = resolved.githubInstallations[0];
       if (!credential?.available || !credential.accessToken) return null;
       let suffix = github[2] ?? "/", origin = "https://api.github.com";
@@ -85,7 +85,7 @@ export async function resolveAgentCredential(env: Env, tenantId: string, kind: s
       else if (suffix.startsWith("/archive/")) { origin = "https://codeload.github.com"; suffix = suffix.slice(8); }
       selected = {origin, path: `${suffix}${url.search}`, credential: credential.accessToken, authorization: smart ? "github-git-basic" : "bearer"};
     } else if (linear) {
-      const resolved = await resolveProviderCredentials({database: databaseFor(env), env, tenantId: tenantId, githubInstallationIds: [], linearSelected: true});
+      const resolved = await resolveProviderCredentials({env, tenantId, githubInstallationIds: [], linearSelected: true});
       if (!resolved.linearConnection?.available || !resolved.linearConnection.accessToken) return null;
       selected = {origin: "https://api.linear.app", path: `${linear[1] ?? "/graphql"}${url.search}`, credential: resolved.linearConnection.accessToken};
     }

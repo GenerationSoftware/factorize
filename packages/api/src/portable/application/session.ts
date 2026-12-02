@@ -1,8 +1,9 @@
+import { consumeD1Attachment, liveD1Attachment } from "../storage/d1-portable-grants";
 import { proxyRequestLimit } from "../../proxy/api/agent-api-contracts";
 import { Buffer } from "node:buffer";
 import { z } from "zod";
 import { databaseFor, type DatabaseClient } from "../../postgres/database";
-import { currentVmScopes } from "../../vm-grants/application/vm-permissions";
+import { currentD1VmScopes, currentVmScopes } from "../../vm-grants/application/vm-permissions";
 import type { Env, OAuthProps } from "../../types";
 import { digest, denied } from "./grants";
 
@@ -64,10 +65,12 @@ async function live(
   ).rows[0];
 }
 export async function portableScopes(env: Env, auth: OAuthProps) {
-  const db = databaseFor(env).pool;
-  const row = await live(db, auth.tenantId, auth.portableAttachment!);
+  const attachment = auth.portableAttachment;
+  if (!attachment) return null;
+  const row = env.DB ? await liveD1Attachment(env.DB,auth.tenantId,attachment) : await live(databaseFor(env).pool,auth.tenantId,attachment);
   if (!row?.public_key || row.grant_id !== auth.vmGrantId || row.workload !== auth.userId) return null;
-  return currentVmScopes(db, auth.tenantId, row.scopes.filter(scope => auth.scopes.includes(scope)));
+  const scopes = row.scopes.filter(scope => auth.scopes.includes(scope));
+  return env.DB ? currentD1VmScopes(env.DB,auth.tenantId,scopes) : currentVmScopes(databaseFor(env).pool,auth.tenantId,scopes);
 }
 async function boundedBody(request: Request, limit:number) {
   const reader = request.body?.getReader();
@@ -111,8 +114,8 @@ export async function attachmentRequest(
     const now = Date.now() / 1000;
     if (claims.htu !== request.url || claims.iat < now - 15 || claims.iat > now + 5) throw denied();
 
-    const database = databaseFor(env);
-    const initial = await live(database.pool, claims.tenant, claims.attachment);
+    const initial = env.DB ? await liveD1Attachment(env.DB,claims.tenant,claims.attachment)
+      : await live(databaseFor(env).pool,claims.tenant,claims.attachment);
     if (!initial || initial.workload !== claims.workload) throw denied();
 
     // Only redemption carries the verification key in its (2 KiB maximum) body.
@@ -136,7 +139,16 @@ export async function attachmentRequest(
     if (!redeem && !proxy) z.strictObject({}).parse(JSON.parse(bytes.toString()));
 
     // Keys are immutable after redemption. Recheck liveness under lock before consuming the proof.
-    const auth = await database.transaction(async (db) => {
+    const auth = env.DB ? await (async () => {
+      const changed = await consumeD1Attachment(env.DB!,{
+        tenant:claims.tenant,id:claims.attachment,sequence:claims.seq,issuedAt:claims.iat,workload:claims.workload,
+        key:redeem ? key : null,enrollmentHash:redeem ? initial.enrollment_hash : null,
+        disconnect:url.pathname===base+"disconnect",heartbeat:!!redeem||url.pathname===base+"heartbeat",
+      });
+      if (!changed) throw denied();
+      return { tenantId:claims.tenant,userId:claims.workload,vmGrantId:changed.grant_id,
+        scopes:JSON.parse(changed.scopes) as string[],authMethod:"vm" as const,portableAttachment:claims.attachment,sessionVersion:0 };
+    })() : await databaseFor(env).transaction(async (db) => {
       const row = await live(db, claims.tenant, claims.attachment, true);
       if (!row || row.workload !== claims.workload ||
           (redeem && row.enrollment_hash !== initial.enrollment_hash)) throw denied();

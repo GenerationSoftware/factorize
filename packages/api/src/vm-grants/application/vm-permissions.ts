@@ -1,3 +1,5 @@
+import { D1AgentIntegrations } from "../../proxy/storage/d1-agent-integrations";
+import { inspectD1OAuthGrant } from "../../access-control/storage/d1-oauth-installations";
 import { lockIntegrationTopology } from "../../integrations/storage/integration-removal-topology";
 import { getOAuthInstallation, installationScopes } from "../../access-control/application/oauth-installations";
 import { AGENT_SCOPES } from "../../access-control/domain/scopes";
@@ -100,4 +102,28 @@ export async function writeVmPermissionSnapshot<T>(
     const snapshot = await resolveVmPermissions(db, auth, source);
     return write(db, snapshot);
   });
+}
+
+export async function currentD1VmScopes(db: D1Database, tenant: string, snapshot: string[]) {
+  const ids = snapshot.filter(scope => !standardScopes.has(scope));
+  if (!ids.length) return snapshot;
+  const available = new Set((await new D1AgentIntegrations(db,tenant).list())
+    .filter(row => row.available && row.policy !== "disabled").map(requiredIntegrationScope));
+  return snapshot.filter(scope => standardScopes.has(scope) || available.has(scope));
+}
+
+export async function resolveD1VmPermissions(db: D1Database, auth: OAuthProps, input: VmPermissionSource) {
+  const requested = [...new Set(vmPermissionSource.parse(input).scopes)];
+  let effective = auth.scopes;
+  if (auth.authMethod === "oauth" && auth.oauthGrantId) {
+    if (!auth.oauthExpiresAt || auth.oauthExpiresAt <= Date.now()/1000) throw forbidden();
+    const current = await inspectD1OAuthGrant(db,auth,auth.oauthGrantId);
+    if (!current) throw forbidden();
+    effective = effective.filter(scope => current.includes(scope));
+  }
+  if (!effective.includes("vms:edit") || requested.some(scope => !effective.includes(scope) ||
+    (!standardScopes.has(scope) && !effective.includes("proxy:use")))) throw forbidden();
+  const available = await currentD1VmScopes(db,auth.tenantId,requested);
+  if (available.length !== requested.length) throw forbidden();
+  return { scopes: available, presetId: null };
 }

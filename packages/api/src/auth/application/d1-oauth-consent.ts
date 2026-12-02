@@ -1,3 +1,6 @@
+import { isIntegrationScope } from "../../access-control/domain/scopes";
+import { permissionKey } from "../../access-control/domain/team-permission-defaults";
+import { integrationConsentLabels, listAgentPolicies } from "../../proxy/application/agent-api";
 import type { AuthRequest } from "@cloudflare/workers-oauth-provider";
 import { appConfig, signingConfig } from "../../config/runtime";
 import { hmac } from "../../crypto";
@@ -46,16 +49,22 @@ export async function previewD1OAuth(db: D1Database, env: Env, session: Session,
     .bind(session.tenantId,session.userId,parsed.clientId,parsed.redirectUri).all<D1Installation>();
   const chosen = input.target?.kind==="installation" ? results.find(row=>row.id===input.target?.id) : undefined;
   if (input.target && !chosen) throw error();
-  const requested = url.searchParams.has("scope") ? parsed.scope.filter(scope=>d1OAuthScopes.includes(scope)) : d1OAuthScopes;
+  const { integrations } = await listAgentPolicies(env, session.tenantId);
+  const available = integrations.filter(row => row.available && row.policy !== "disabled").map(row => row.requiredScope);
+  const offered = [...d1OAuthScopes, ...available];
+  const requested = url.searchParams.has("scope")
+    ? (url.searchParams.get("scope")?.trim() ? parsed.scope.filter(scope => offered.includes(scope)) : []) : offered;
   const saved = chosen ? oauthScopesFromJson(chosen.selected_scopes) : [];
-  const granted = chosen && chosen.active_session_version===session.sessionVersion ? oauthScopesFromJson(chosen.active_scopes) : [];
-  const savedOutsideRequestedScopes = saved.filter(scope=>!requested.includes(scope));
-  const allowed = [...new Set([...requested,...savedOutsideRequestedScopes])];
+  const active = chosen && chosen.active_session_version === session.sessionVersion ? oauthScopesFromJson(chosen.active_scopes) : [];
+  const savedOutsideRequestedScopes = saved.filter(scope => offered.includes(scope) && !requested.includes(scope));
+  const allowed = [...new Set([...requested, ...savedOutsideRequestedScopes])];
+  const granted = active.filter(scope => allowed.includes(scope) && saved.includes(scope));
   const { results:defaults } = await db.prepare("SELECT scope,enabled FROM team_permission_defaults WHERE tenant_id=?1")
     .bind(session.tenantId).all<{scope:string;enabled:number}>();
   const preferences = new Map(defaults.map(row=>[row.scope,row.enabled===1]));
   const selected = chosen ? allowed.filter(scope=>saved.includes(scope)) :
-    allowed.filter(scope=>preferences.get(scope) ?? scope==="triggers:read");
+    allowed.filter(scope=>preferences.get(permissionKey(scope)) ?? scope==="triggers:read");
+  const integrationLabels = await integrationConsentLabels(env, session.tenantId, allowed);
   const expires = Math.min(session.exp*1000,Date.now()+600_000,connection.expires_at.getTime());
   const nonce = crypto.randomUUID();
   await db.prepare("INSERT INTO native_oauth_previews(id,expires_at) VALUES(?1,?2)").bind(nonce,expires).run();
@@ -63,9 +72,10 @@ export async function previewD1OAuth(db: D1Database, env: Env, session: Session,
     parsed,allowed,expires,nonce,connection:connection.id,target:chosen?.id ?? null,expected:chosen?.policy_revision ?? 0,
   } satisfies Envelope))));
   return {
-    clientName:client.clientName ?? "this client", scopes:allowed, selectedScopes:selected, grantedScopes:granted,
+    integrationLabels,clientName:client.clientName ?? "this client", scopes:allowed, selectedScopes:selected, grantedScopes:granted,
     newScopes:chosen ? requested.filter(scope=>!granted.includes(scope)) : [], savedOutsideRequestedScopes,
-    blockedScopes:[],unavailableSavedScopes:[],reconnect:!!chosen,
+    blockedScopes:chosen ? allowed.filter(scope => isIntegrationScope(scope) && !saved.includes(scope)) : [],
+    unavailableSavedScopes:saved.filter(scope => !allowed.includes(scope)),reconnect:!!chosen,
     targets:results.map(row=>({kind:"installation" as const,id:row.id,name:row.display_name ?? client.clientName ?? "Existing connection",
       createdAt:new Date(row.created_at).toISOString()})),
     request,signature:await sign(env,session,request),expiresAt:new Date(expires).toISOString(),
@@ -80,7 +90,7 @@ export async function decideD1OAuth(db: D1Database, env: Env, session: Session, 
   try { envelope = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(input.request),char=>char.charCodeAt(0)))); }
   catch { return null; }
   const now = Date.now();
-  if (envelope.expires<=now || input.scopes.some(scope=>!envelope.allowed.includes(scope)||!d1OAuthScopes.includes(scope))) return null;
+  if (envelope.expires<=now || input.scopes.some(scope=>!envelope.allowed.includes(scope)||(!d1OAuthScopes.includes(scope) && !isIntegrationScope(scope)))) return null;
   const connection = await connectionFor(env,envelope.connection);
   if (!connection || connection.user_id!==session.userId || !await originalBrowser(browser,env,connection)) return null;
   const parsed = envelope.parsed, client = await env.OAUTH_PROVIDER.lookupClient(parsed.clientId);
@@ -93,10 +103,13 @@ export async function decideD1OAuth(db: D1Database, env: Env, session: Session, 
       AND EXISTS(SELECT 1 FROM native_oauth_connections WHERE id=?4 AND user_id=?5 AND expires_at>?3 AND used_at IS NULL)
       AND EXISTS(SELECT 1 FROM native_accounts a JOIN auth_users u ON u.id=a.user_id
         WHERE (a.tenant_id,a.user_id,a.session_version)=(?6,?5,?7) AND u.email_verified=1)
+      AND NOT EXISTS(SELECT 1 FROM json_each(?12) requested WHERE value LIKE 'integration:%' AND NOT EXISTS (
+        SELECT 1 FROM agent_integrations g WHERE g.tenant_id=?6 AND g.available=1 AND g.policy<>'disabled'
+          AND requested.value='integration:'||g.id||':'||g.epoch))
       AND (?8 IS NULL OR EXISTS(SELECT 1 FROM oauth_installations
         WHERE (tenant_id,user_id,id,policy_revision,client_id,redirect_uri)=(?6,?5,?8,?9,?10,?11) AND revoked_at IS NULL))
       RETURNING id`).bind(envelope.nonce,claim,now,connection.id,session.userId,session.tenantId,session.sessionVersion,
-      envelope.target,envelope.expected,parsed.clientId,parsed.redirectUri),
+      envelope.target,envelope.expected,parsed.clientId,parsed.redirectUri,encoded),
     db.prepare(`UPDATE native_oauth_connections SET used_at=?3 WHERE id=?1
       AND EXISTS(SELECT 1 FROM native_oauth_previews WHERE id=?4 AND claim=?2)`).bind(connection.id,claim,now,envelope.nonce),
   ];

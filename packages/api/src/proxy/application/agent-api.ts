@@ -1,3 +1,7 @@
+import { inspectD1OAuthGrant } from "../../access-control/storage/d1-oauth-installations";
+import { activeD1HetznerScope } from "../../integrations/application/hetzner-access";
+import { D1AgentResponses, expiredD1AgentResponses } from "../storage/d1-agent-responses";
+import { D1AgentIntegrations } from "../storage/d1-agent-integrations";
 import { activeHetznerScope } from "../../integrations/application/hetzner-access";
 import { proxyLimits } from "../../config/limits";
 import { appConfig } from "../../config/runtime";
@@ -35,7 +39,8 @@ export async function integrationConsentLabels(env: Env, tenantId: string, scope
   for (const scope of scopes) {
     const match = integrationScopePattern.exec(scope);
     if (!match) { if (scope.startsWith("integration:")) throw forbidden(); continue; }
-    const row = (await databaseFor(env).pool.query<AgentIntegration>("SELECT * FROM app.agent_integrations WHERE tenant_id=$1 AND id=$2", [tenantId, match[1]])).rows[0];
+    const row = env.DB ? await new D1AgentIntegrations(env.DB, tenantId).get(match[1]!)
+      : (await databaseFor(env).pool.query<AgentIntegration>("SELECT * FROM app.agent_integrations WHERE tenant_id=$1 AND id=$2", [tenantId, match[1]])).rows[0];
     if (!row || !row.available || row.policy === "disabled" || requiredIntegrationScope(row) !== scope) throw forbidden();
     labels.push({scope, name: row.name, description: row.description});
   }
@@ -45,8 +50,38 @@ export async function integrationConsentLabels(env: Env, tenantId: string, scope
 export class AgentApiService {
   constructor(private env: Env, private auth: OAuthProps) {}
   private get database() { return databaseFor(this.env); }
+  private async d1OAuthIdentity(db: D1Database) {
+    const auth = this.auth;
+    const { tenantId, userId, oauthGrantId, oauthInstallationId, oauthExpiresAt, sessionVersion } = auth;
+    if (auth.authMethod !== "oauth" || !oauthGrantId || !oauthInstallationId || !oauthExpiresAt ||
+      oauthExpiresAt <= Date.now() / 1000) throw invalidIdentity();
+    const allowed = await inspectD1OAuthGrant(db, auth, oauthGrantId);
+    if (!allowed) throw invalidIdentity();
+    const identity = await db.prepare(`INSERT INTO agent_identities
+      (tenant_id,id,kind,subject,user_id,session_version,installation_id,created_at)
+      VALUES (?1,?2,'oauth',?3,?4,?5,?6,?7)
+      ON CONFLICT(tenant_id,kind,subject) DO UPDATE SET subject=excluded.subject
+        WHERE user_id=excluded.user_id AND session_version=excluded.session_version AND installation_id=excluded.installation_id
+      RETURNING id`).bind(tenantId,crypto.randomUUID(),oauthGrantId,userId,sessionVersion,oauthInstallationId,Date.now())
+      .first<{ id: string }>();
+    if (!identity) throw invalidIdentity();
+    return { id: identity.id, kind: "oauth" as const, policy: { disabled_scopes: [], integration_overrides: {} },
+      scopes: auth.scopes.filter(scope => allowed.includes(scope)), explicit: true };
+  }
+
+  private async d1VmIdentity(db: D1Database) {
+    const { tenantId, vmGrantId } = this.auth;
+    const scopes = await activeVmAuthorization(this.env, this.auth);
+    if (!scopes || !vmGrantId) throw invalidIdentity();
+    if (!scopes.includes("proxy:use")) throw new AgentApiError(403,"insufficient_scope","The proxy:use scope is required.","proxy:use");
+    await db.prepare(`INSERT INTO agent_identities(tenant_id,id,kind,subject,user_id,session_version,created_at)
+      VALUES(?1,?2,'vm',?2,?2,0,?3) ON CONFLICT(tenant_id,id) DO NOTHING`).bind(tenantId,vmGrantId,Date.now()).run();
+    return { id:vmGrantId,kind:"vm" as const,scopes,policy:{ disabled_scopes:[],integration_overrides:{} } };
+  }
+
   async identity(): Promise<{id: string; kind: "vm" | "oauth"; policy: ConnectionPolicy; scopes: string[]; explicit?: boolean}> {
     const auth = this.auth;
+    if (this.env.DB) return auth.authMethod === "vm" ? this.d1VmIdentity(this.env.DB) : this.d1OAuthIdentity(this.env.DB);
     if (auth.authMethod === "vm") {
       const scopes = await activeVmAuthorization(this.env, auth);
       if (!scopes || !auth.vmGrantId) throw invalidIdentity();
@@ -79,15 +114,16 @@ export class AgentApiService {
   }
   async authorize(integration: string) {
     const identity = await this.identity();
-    const row = (await this.database.pool.query<AgentIntegration>("SELECT * FROM app.agent_integrations WHERE tenant_id=$1 AND id=$2", [this.auth.tenantId, integration])).rows[0];
+    const row = this.env.DB ? await new D1AgentIntegrations(this.env.DB, this.auth.tenantId).get(integration)
+      : (await this.database.pool.query<AgentIntegration>("SELECT * FROM app.agent_integrations WHERE tenant_id=$1 AND id=$2", [this.auth.tenantId, integration])).rows[0];
     if (!row || row.policy === "disabled") throw forbidden();
     if (row.kind === "hetzner") {
       const { tenantId, userId, sessionVersion, oauthInstallationId, oauthGrantId, oauthExpiresAt } = this.auth;
       if (identity.kind !== "oauth" || row.credential_id !== "hetzner" || !oauthInstallationId || !oauthGrantId ||
-          typeof oauthExpiresAt !== "number" || await activeHetznerScope(this.database.pool, { tenantId, userId, sessionVersion,
-            installationId: oauthInstallationId, grantId: oauthGrantId, expiresAt: oauthExpiresAt }) !== requiredIntegrationScope(row)) {
-        throw forbidden();
-      }
+          typeof oauthExpiresAt !== "number") throw forbidden();
+      const client = { tenantId, userId, sessionVersion, installationId: oauthInstallationId, grantId: oauthGrantId, expiresAt: oauthExpiresAt };
+      const scope = this.env.DB ? await activeD1HetznerScope(this.env.DB, client) : await activeHetznerScope(this.database.pool, client);
+      if (scope !== requiredIntegrationScope(row)) throw forbidden();
       return { identity, integration: row };
     }
     if (identity.kind === "vm" && (!row.available || !identity.scopes.includes(requiredIntegrationScope(row)))) throw forbidden();
@@ -98,7 +134,8 @@ export class AgentApiService {
   }
   async reflection() {
     const identity = await this.identity();
-    const rows = (await this.database.pool.query<AgentIntegration>("SELECT * FROM app.agent_integrations WHERE tenant_id=$1 ORDER BY name,id", [this.auth.tenantId])).rows;
+    const rows = this.env.DB ? await new D1AgentIntegrations(this.env.DB, this.auth.tenantId).list()
+      : (await this.database.pool.query<AgentIntegration>("SELECT * FROM app.agent_integrations WHERE tenant_id=$1 ORDER BY name,id", [this.auth.tenantId])).rows;
     const result = [];
     for (const row of rows) {
       if (row.policy === "disabled" || (identity.kind === "vm" && (row.kind === "hetzner" || !identity.scopes.includes(requiredIntegrationScope(row))))) continue;
@@ -120,8 +157,12 @@ export class AgentApiService {
     }, integrations: result};
   }
   private egress() {
-    return new CredentialBackedEgress(this.env, this.auth.tenantId, this.database,
-      integration => this.authorize(integration), () => this.identity());
+    return new CredentialBackedEgress(this.env, this.auth.tenantId,
+      async integration => {
+        const grant = await this.authorize(integration);
+        this.requireProxyScope(grant.identity);
+        return grant;
+      }, () => this.identity());
   }
   forward(integration: string, path: string, request: Request, expectedOperationEpoch?: number) {
     return this.egress().forward(integration, path, request, expectedOperationEpoch);
@@ -132,6 +173,26 @@ export class AgentApiService {
   forwardX(connectionId: string, path: string, request: Request) {
     return this.egress().forwardX(connectionId, path, request);
   }
+  private requireProxyScope(identity: { kind: string; scopes: string[] }) {
+    if (identity.kind === "oauth" && !identity.scopes.includes("proxy:use")) {
+      throw new AgentApiError(403,"insufficient_scope","The proxy:use scope is required.","proxy:use");
+    }
+  }
+
+  private async reserveResponse(id: string, identityId: string, integrationId: string, epoch: number, key: string, expiresAt: string) {
+    if (this.env.DB) {
+      return new D1AgentResponses(this.env.DB, this.auth.tenantId).reserve(id,identityId,integrationId,epoch,key,expiresAt);
+    }
+    await this.database.pool.query(`INSERT INTO app.agent_proxy_responses
+      (tenant_id,id,identity_id,integration_id,integration_epoch,object_key,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+    [this.auth.tenantId,id,identityId,integrationId,epoch,key,expiresAt]);
+  }
+
+  private async completeResponse(id: string, size: number) {
+    if (this.env.DB) return new D1AgentResponses(this.env.DB, this.auth.tenantId).complete(id,size);
+    await this.database.pool.query("UPDATE app.agent_proxy_responses SET size=$3 WHERE tenant_id=$1 AND id=$2",[this.auth.tenantId,id,size]);
+  }
+
   async request(input: z.infer<typeof requestApiInput>, signal?: AbortSignal):Promise<z.infer<typeof requestApiResponse>> {
     if(this.auth.authMethod==="oauth"&&!this.auth.scopes.includes("proxy:use"))throw new AgentApiError(403,"insufficient_scope","The proxy:use scope is required.","proxy:use");
     const parsed = requestApiInput.parse(input);
@@ -144,6 +205,7 @@ export class AgentApiService {
     const { integration } = await this.authorize(parsed.integration);
     const checkOriginalOperation = async () => {
       const grant = await this.authorize(parsed.integration);
+      this.requireProxyScope(grant.identity);
       if (grant.integration.operation_epoch !== integration.operation_epoch) throw forbidden();
       return grant;
     };
@@ -175,7 +237,7 @@ export class AgentApiService {
           const grant = await checkOriginalOperation();
           handle = crypto.randomUUID(); expiresAt = new Date(Date.now()+1800_000).toISOString();
           key = `agent-responses/${this.auth.tenantId}/${grant.identity.id}/${handle}`;
-          await this.database.pool.query(`INSERT INTO app.agent_proxy_responses(tenant_id,id,identity_id,integration_id,integration_epoch,object_key,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7)`, [this.auth.tenantId,handle,grant.identity.id,parsed.integration,grant.integration.operation_epoch,key,expiresAt]);
+          await this.reserveResponse(handle,grant.identity.id,parsed.integration,grant.integration.operation_epoch,key,expiresAt);
           // Start the maintenance heartbeat even on otherwise idle tenants.
           if(this.env.SCHEDULER) await this.env.SCHEDULER.get(this.env.SCHEDULER.idFromName("global")).fetch("https://scheduler/wake",{method:"POST"});
           for (const chunk of chunks) await write(chunk);
@@ -186,7 +248,7 @@ export class AgentApiService {
       if (key) {
         if(pendingSize) await this.env.PROXY_ARTIFACTS!.put(`${key}/${block++}`,pending.slice(0,pendingSize).buffer);
         await checkOriginalOperation();
-        await this.database.pool.query("UPDATE app.agent_proxy_responses SET size=$3 WHERE tenant_id=$1 AND id=$2", [this.auth.tenantId,handle,size]);
+        await this.completeResponse(handle!,size);
         const receipt={status:response.status,headers,size,encoding:"base64" as const,handle:handle!,expiresAt:expiresAt!};
         return parsed.maxResultBytes ? proxyReceipt(receipt,parsed.maxResultBytes,preview) : receipt;
       }
@@ -198,9 +260,9 @@ export class AgentApiService {
       if(!parsed.maxResultBytes || proxyResultSize(result)<=parsed.maxResultBytes)return result;
       if(!this.env.PROXY_ARTIFACTS)throw new Error("Response storage unavailable");
       const grant=await checkOriginalOperation();handle=crypto.randomUUID();expiresAt=new Date(Date.now()+1800_000).toISOString();key=`agent-responses/${this.auth.tenantId}/${grant.identity.id}/${handle}`;
-      await this.database.pool.query("INSERT INTO app.agent_proxy_responses(tenant_id,id,identity_id,integration_id,integration_epoch,object_key,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7)",[this.auth.tenantId,handle,grant.identity.id,parsed.integration,grant.integration.operation_epoch,key,expiresAt]);
+      await this.reserveResponse(handle,grant.identity.id,parsed.integration,grant.integration.operation_epoch,key,expiresAt);
       await write(body);if(pendingSize)await this.env.PROXY_ARTIFACTS.put(`${key}/${block++}`,pending.slice(0,pendingSize).buffer);
-      await checkOriginalOperation();await this.database.pool.query("UPDATE app.agent_proxy_responses SET size=$3 WHERE tenant_id=$1 AND id=$2",[this.auth.tenantId,handle,size]);
+      await checkOriginalOperation();await this.completeResponse(handle!,size);
       if(this.env.SCHEDULER)await this.env.SCHEDULER.get(this.env.SCHEDULER.idFromName("global")).fetch("https://scheduler/wake",{method:"POST"});
       return proxyReceipt({status:response.status,headers,size,encoding:"base64",handle,expiresAt},parsed.maxResultBytes,preview);
     } catch (error) {
@@ -247,7 +309,9 @@ export class AgentApiService {
 
   async authorizeRead(input: z.infer<typeof readApiResponseInput>) {
     const {handle,offset} = readApiResponseInput.parse(input), identity = await this.identity();
-    const row = (await this.database.pool.query<{object_key: string; size: number; integration_id: string; integration_epoch: number}>("SELECT object_key,size,integration_id,integration_epoch FROM app.agent_proxy_responses WHERE tenant_id=$1 AND id=$2 AND identity_id=$3 AND expires_at>clock_timestamp() AND size IS NOT NULL", [this.auth.tenantId,handle,identity.id])).rows[0];
+    this.requireProxyScope(identity);
+    const row = this.env.DB ? await new D1AgentResponses(this.env.DB, this.auth.tenantId).get(handle,identity.id)
+      : (await this.database.pool.query<{object_key: string; size: number; integration_id: string; integration_epoch: number}>("SELECT object_key,size,integration_id,integration_epoch FROM app.agent_proxy_responses WHERE tenant_id=$1 AND id=$2 AND identity_id=$3 AND expires_at>clock_timestamp() AND size IS NOT NULL", [this.auth.tenantId,handle,identity.id])).rows[0];
     if (!row) throw new AgentApiError(404,"not_found","Response handle not found or expired.");
     const grant = await this.authorize(row.integration_id);
     if (grant.integration.operation_epoch !== row.integration_epoch) throw forbidden();
@@ -272,12 +336,15 @@ export class AgentApiService {
   }
 }
 export async function listAgentPolicies(env: Env, tenantId: string) {
-  return {integrations:(await databaseFor(env).pool.query<AgentIntegration>("SELECT * FROM app.agent_integrations WHERE tenant_id=$1 ORDER BY name,id",[tenantId])).rows.map(publicIntegration)};
+  const rows = env.DB ? await new D1AgentIntegrations(env.DB, tenantId).list()
+    : (await databaseFor(env).pool.query<AgentIntegration>("SELECT * FROM app.agent_integrations WHERE tenant_id=$1 ORDER BY name,id",[tenantId])).rows;
+  return { integrations: rows.map(publicIntegration) };
 }
 export async function cleanupAgentResponses(env: Env) {
   if (!env.PROXY_ARTIFACTS) return;
-  const database = databaseFor(env);
-  const rows = (await database.pool.query<{tenant_id:string;id:string;object_key:string}>("SELECT tenant_id,id,object_key FROM app.agent_proxy_responses WHERE expires_at<clock_timestamp() ORDER BY expires_at LIMIT 100")).rows;
+  const now = Date.now();
+  const rows = env.DB ? await expiredD1AgentResponses(env.DB,now)
+    : (await databaseFor(env).pool.query<{tenant_id:string;id:string;object_key:string}>("SELECT tenant_id,id,object_key FROM app.agent_proxy_responses WHERE expires_at<clock_timestamp() ORDER BY expires_at LIMIT 100")).rows;
   for (const row of rows) {
     let cursor: string | undefined;
     do {
@@ -285,7 +352,9 @@ export async function cleanupAgentResponses(env: Env) {
       if(page.objects.length) await env.PROXY_ARTIFACTS.delete(page.objects.map(object=>object.key));
       cursor = page.truncated ? page.cursor : undefined;
     } while(cursor);
-    await database.pool.query("DELETE FROM app.agent_proxy_responses WHERE tenant_id=$1 AND id=$2 AND expires_at<clock_timestamp()",[row.tenant_id,row.id]);
+    if (env.DB) await env.DB.prepare("DELETE FROM agent_proxy_responses WHERE tenant_id=?1 AND id=?2 AND expires_at<=?3")
+      .bind(row.tenant_id,row.id,now).run();
+    else await databaseFor(env).pool.query("DELETE FROM app.agent_proxy_responses WHERE tenant_id=$1 AND id=$2 AND expires_at<clock_timestamp()",[row.tenant_id,row.id]);
   }
 }
 export function encodeBase64(bytes: Uint8Array) { return Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength).toString("base64"); }

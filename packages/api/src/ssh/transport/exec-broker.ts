@@ -7,7 +7,8 @@ import { databaseFor } from "../../postgres/database";
 import { ServiceError } from "../../service-contract";
 import { resolveHetznerSshTarget } from "../application/hetzner-target";
 import { sshBrokerRequest, sshRoutingTarget } from "../api/contracts";
-import { activeSshClient } from "../application/ssh-service";
+import { activeSshClientFor } from "../application/ssh-service";
+import { D1SshRecords } from "../storage/d1-ssh-records";
 import { SshTargetRepository } from "../storage/target-repository";
 import { execBounded, openSshSession, SshHostFingerprintMismatch, SSH_COMMAND_MS, SSH_CONNECT_MS } from "./edgeport-exec";
 
@@ -42,9 +43,13 @@ export class SshExecBroker extends DurableObject<Env> {
       const { authority, targetId, hetznerServerId, username, command } = input;
       const name = JSON.stringify([authority.tenantId, authority.userId, authority.oauthInstallationId, sshRoutingTarget(input)]);
       if (this.env.CLIENT_SSH?.idFromName(name).toString() !== this.ctx.id.toString()) return new Response(null, { status: 404 });
-      const db = databaseFor(this.env).pool, secret = signingConfig(this.env).credentialKey;
-      const targets = new SshTargetRepository(db, authority.tenantId, authority.userId, secret);
-      if (!await activeSshClient(db, authority)) { this.close(); return new Response(null, { status: 401 }); }
+      const pg = () => databaseFor(this.env).pool;
+      const secret = signingConfig(this.env).credentialKey;
+      const d1 = this.env.DB && new D1SshRecords(this.env.DB,this.env,authority.tenantId,authority.userId);
+      const getTarget = (id:string) => d1 ? d1.getTarget(id)
+        : new SshTargetRepository(pg(),authority.tenantId,authority.userId,secret).get(id);
+      const active = () => activeSshClientFor(this.env,authority);
+      if (!await active()) { this.close(); return new Response(null, { status: 401 }); }
       let target: Parameters<typeof openSshSession>[0] | null;
       let persist: Awaited<ReturnType<typeof resolveHetznerSshTarget>>["persist"] | undefined;
       let current: () => Promise<boolean>;
@@ -59,12 +64,12 @@ export class SshExecBroker extends DurableObject<Env> {
           return new Response(null, { status });
         }
       } else {
-        target = await targets.get(targetId!);
-        current = async () => Boolean(await targets.get(targetId!));
+        target = await getTarget(targetId!);
+        current = async () => Boolean(await getTarget(targetId!));
       }
       if (!target) { this.close(); return new Response(null, { status: 404 }); }
-      const keys = new SshClientKeyRepository(authority.tenantId, secret);
-      const key = await keys.get(db, authority.oauthInstallationId);
+      const key = d1 ? await d1.keyForClient(authority.oauthInstallationId)
+        : await new SshClientKeyRepository(authority.tenantId,secret).get(pg(),authority.oauthInstallationId);
       if (!key) { this.close(); return new Response(null, { status: 409 }); }
 
       const now = Date.now();
@@ -100,12 +105,12 @@ export class SshExecBroker extends DurableObject<Env> {
         }
       }
       const session = this.session;
-      if (!await activeSshClient(db, authority)) { this.close(); return new Response(null, { status: 401 }); }
+      if (!await active()) { this.close(); return new Response(null, { status: 401 }); }
       if (!await current()) { this.close(); return new Response(null, { status: hetznerServerId === undefined ? 404 : 412 }); }
       const remaining = maxAgeMs - (Date.now() - session.opened);
       if (remaining <= 0) { this.close(); return new Response(null, { status: 503 }); }
       const result = await deadline(execBounded(session.transport, command), Math.min(SSH_COMMAND_MS, remaining));
-      if (!await activeSshClient(db, authority) || !await current()) {
+      if (!await active() || !await current()) {
         this.close(); return new Response(null, { status: 502 });
       }
       session.lastUsed = Date.now();

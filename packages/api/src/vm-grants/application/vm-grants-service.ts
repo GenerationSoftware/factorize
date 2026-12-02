@@ -1,8 +1,9 @@
+import { D1VmGrantRepository } from "../storage/d1-vm-grant-repository";
 import { vmGrantInput, vmGrantList, vmGrantResult, vmRevokeResult } from "../api/vm-grant-contracts";
 import { VmGrantRepository, vmGrantActor, type VmGrant } from "../storage/vm-grant-repository";
 import { provisionVmGrant } from "./vm-enrollment";
 import { vmGrantAudience } from "./vm-grant-provider";
-import { writeVmPermissionSnapshot } from "./vm-permissions";
+import { resolveD1VmPermissions, writeVmPermissionSnapshot } from "./vm-permissions";
 
 import type { Env, OAuthProps } from "../../types";
 import { databaseFor } from "../../postgres/database";
@@ -13,6 +14,11 @@ import { ServiceError, publicValue } from "../../service-contract";
 
 export class VmGrantsService {
   constructor(private env: Env, private auth: OAuthProps, private authorize: (scope: (typeof AGENT_SCOPES)[number]) => Promise<void>) {}
+
+  private repository() {
+    return this.env.DB ? new D1VmGrantRepository(this.env.DB,this.auth.tenantId)
+      : new VmGrantRepository(databaseFor(this.env).pool,this.auth.tenantId);
+  }
 
   private vmGrantView(row: VmGrant) {
     return {
@@ -25,17 +31,17 @@ export class VmGrantsService {
 
   async listVmGrants() {
     await this.authorize("vms:read");
-    const repository = new VmGrantRepository(databaseFor(this.env).pool, this.auth.tenantId);
+    const repository = this.repository();
     return publicValue(vmGrantList, (await repository.list()).map(row => this.vmGrantView(row)));
   }
 
   async grantVmPermissions(value: unknown) {
     await this.authorize("vms:edit");
     const { target, permissions } = vmGrantInput.parse(value);
-    const database = databaseFor(this.env);
     const row = target.kind === "machine"
       ? await provisionVmGrant(this.env, this.auth, { ...target, permissions })
-      : await writeVmPermissionSnapshot(database, this.auth, permissions, async (db, snapshot) => {
+      : this.env.DB ? await this.replaceD1(this.env.DB,target,permissions)
+      : await writeVmPermissionSnapshot(databaseFor(this.env), this.auth, permissions, async (db, snapshot) => {
         const repository = new VmGrantRepository(db, this.auth.tenantId);
         const updated = await repository.replace(target.grantId, target.expectedRevision, snapshot.scopes, snapshot.presetId, vmGrantActor(this.auth));
         if (updated) return updated;
@@ -49,9 +55,19 @@ export class VmGrantsService {
     });
   }
 
+  private async replaceD1(db:D1Database, target:{grantId:string;expectedRevision:number}, permissions:Parameters<typeof resolveD1VmPermissions>[2]) {
+    const { scopes } = await resolveD1VmPermissions(db,this.auth,permissions);
+    const repository = new D1VmGrantRepository(db,this.auth.tenantId);
+    const updated = await repository.replace(target.grantId,target.expectedRevision,scopes,vmGrantActor(this.auth));
+    if (updated) return updated;
+    const current = await repository.get(target.grantId);
+    if (!current?.activated_at || current.revoked_at) throw new ServiceError(404,"not_found","Active VM grant not found.");
+    throw new ServiceError(409,"stale_revision","The VM grant changed. Refresh it and retry.");
+  }
+
   async revokeVmPermissions(id: string) {
     await this.authorize("vms:edit");
-    const repository = new VmGrantRepository(databaseFor(this.env).pool, this.auth.tenantId);
+    const repository = this.repository();
     if (!await repository.revoke(id, vmGrantActor(this.auth))) {
       const row = await repository.get(id);
       if (!row?.revoked_at) throw new ServiceError(404, "not_found", "VM grant not found.");

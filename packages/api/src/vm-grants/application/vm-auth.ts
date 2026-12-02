@@ -1,10 +1,11 @@
+import { activeD1VmGrant, consumeD1VmProof } from "../storage/d1-vm-grant-repository";
 import { portableScopes } from "../../portable/application/session";
 import { z } from "zod";
 import { databaseFor, type DatabaseClient } from "../../postgres/database";
 import type { VmGrant } from "../storage/vm-grant-repository";
 import type { Env, OAuthProps } from "../../types";
 import { flyVmGrantProvider, requireVmGrantProvider } from "./vm-grant-provider";
-import { currentVmScopes } from "./vm-permissions";
+import { currentD1VmScopes, currentVmScopes } from "./vm-permissions";
 
 export const VM_GRANT_HEADER = "X-Factorize-VM-Grant";
 export const VM_PROOF_HEADER = "X-Factorize-VM-Proof";
@@ -59,12 +60,13 @@ async function activeGrant(db: DatabaseClient, id: string, tenantId?: string, lo
 export async function activeVmAuthorization(env: Env, auth: OAuthProps): Promise<string[] | null> {
   if (auth.authMethod === "vm" && auth.portableAttachment) return portableScopes(env,auth);
   if (auth.authMethod !== "vm" || !auth.vmGrantId || !auth.vmTokenExpiresAt || auth.vmTokenExpiresAt <= Date.now() / 1000) return null;
-  const db = databaseFor(env);
-  const grant = await activeGrant(db.pool, auth.vmGrantId, auth.tenantId);
+  const grant = env.DB ? await activeD1VmGrant(env.DB,auth.vmGrantId,auth.tenantId)
+    : await activeGrant(databaseFor(env).pool,auth.vmGrantId,auth.tenantId);
   if (!grant) return null;
   try { requireVmGrantProvider(grant.provider_kind); }
   catch { return null; }
-  return currentVmScopes(db.pool, auth.tenantId, grant.scopes.filter(scope => auth.scopes.includes(scope)));
+  const scopes = grant.scopes.filter(scope => auth.scopes.includes(scope));
+  return env.DB ? currentD1VmScopes(env.DB,auth.tenantId,scopes) : currentVmScopes(databaseFor(env).pool,auth.tenantId,scopes);
 }
 
 export async function authenticateVmRequest(env: Env, request: Request): Promise<OAuthProps | null> {
@@ -73,14 +75,19 @@ export async function authenticateVmRequest(env: Env, request: Request): Promise
   const token = request.headers.get("Authorization")?.match(/^Bearer ([A-Za-z0-9_.-]+)$/i)?.[1];
   if (!id.success || !proof || proof.length > 4096 || !token || token.length > 16_384) return null;
   try {
-    const db = databaseFor(env);
-    const initial = await activeGrant(db.pool, id.data);
+    const initial = env.DB ? await activeD1VmGrant(env.DB,id.data) : await activeGrant(databaseFor(env).pool,id.data);
     if (!initial) return null;
     requireVmGrantProvider(initial.provider_kind);
     const claims = await verifyProof(request, token, proof, initial, Math.floor(Date.now() / 1000));
     const provider = await flyVmGrantProvider(env, initial);
     const identity = await provider.authenticate(token, initial);
-    return await db.transaction(async client => {
+    if (env.DB) {
+      const current = await consumeD1VmProof(env.DB,initial,claims.jti,(claims.iat+proofLifetime)*1000,identity.expiresAt*1000);
+      if (!current) return null;
+      return { tenantId:current.tenant_id,userId:current.id,sessionVersion:0,authMethod:"vm",vmGrantId:current.id,
+        vmTokenExpiresAt:identity.expiresAt,scopes:await currentD1VmScopes(env.DB,current.tenant_id,current.scopes) };
+    }
+    return await databaseFor(env).transaction(async client => {
       const current = await activeGrant(client, initial.id, initial.tenant_id, true);
       if (!current || identity.expiresAt <= Date.now() / 1000 || claims.iat + proofLifetime <= Date.now() / 1000) return null;
       const inserted = await client.query(

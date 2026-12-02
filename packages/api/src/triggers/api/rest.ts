@@ -196,4 +196,4 @@ export const triggerRoutes = [
     },
     (service, { params }) => service.triggers.getWebhookDelivery(params.deliveryId),
   ),
-].map((operation): RouteContract => ({ ...operation,d1Ready:true }));
+] satisfies RouteContract[];

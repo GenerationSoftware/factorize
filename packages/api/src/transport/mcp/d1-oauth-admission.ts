@@ -31,6 +31,9 @@ export async function admitD1OAuth(db: D1Database, redirectUri: string | null, r
             JOIN auth_users u ON u.id=a.user_id AND u.email_verified=1
             WHERE (i.tenant_id,i.user_id,i.id,i.policy_revision,a.session_version)=(p.tenant_id,p.user_id,p.installation_id,p.expected_revision,p.session_version)
               AND i.revoked_at IS NULL AND i.client_id=?8 AND i.redirect_uri=?9)
+          AND NOT EXISTS (SELECT 1 FROM json_each(p.credential_scopes) s WHERE s.value LIKE 'integration:%'
+            AND NOT EXISTS (SELECT 1 FROM agent_integrations g WHERE g.tenant_id=p.tenant_id AND g.available=1
+              AND g.policy<>'disabled' AND s.value='integration:'||g.id||':'||g.epoch))
         RETURNING credential_scopes`).bind(props.oauthIssuanceId,claim,props.tenantId,props.userId,props.oauthInstallationId,
         props.sessionVersion,Date.now(),options.clientId,redirectUri).first<{credential_scopes:string}>();
       if (!row) return invalid();

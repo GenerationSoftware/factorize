@@ -1,3 +1,4 @@
+import type { D1IntegrationChange } from "../../integrations/storage/d1-integration-impact";
 import { decrypt, encrypt } from "../../crypto";
 import { ServiceError } from "../../service-contract";
 import {
@@ -41,18 +42,31 @@ export class D1BearerConnections {
       .bind(this.tenant,key).first<RecordRow>();
   }
 
-  async write(input: IntegrationWrite, mode: "create" | "update" | "delete") {
+  async replayDelete(id:string,idempotencyKey:string) {
+    const previous=await this.change(idempotencyKey);
+    if(!previous)return null;
+    if(previous.id!==id||previous.encrypted_payload!==null)throw new IntegrationIdempotencyConflictError();
+    return {revision:previous.revision,duplicate:true as const};
+  }
+
+  async write(input: IntegrationWrite, mode: "create" | "update" | "delete", change?:D1IntegrationChange) {
     validateIntegrationWrite(input);
     const plaintext = mode === "delete" ? null : MANAGED_BEARER_PREFIX + input.managedSecret;
     const encrypted = plaintext === null ? null : await encrypt(plaintext, this.key);
     const exists = `EXISTS(SELECT 1 FROM bearer_connections WHERE ${live})`;
-    const written = await this.db.prepare(`INSERT INTO bearer_changes
+    const append = this.db.prepare(`INSERT INTO bearer_changes
       (tenant_id,revision,idempotency_key,id,name,origin,description,encrypted_payload)
       SELECT ?1,?3+1,?4,?2,?5,?6,?7,?8 WHERE ${collectionRevision}=?3
-        AND ${mode === "create" ? "NOT " : ""}${exists}
+        AND ${mode === "create" ? "NOT " : ""}${exists} ${change ? "AND "+change.guard("?1","?9") : ""}
       ON CONFLICT(tenant_id,idempotency_key) DO NOTHING RETURNING revision`)
-      .bind(this.tenant,input.id,input.expectedRevision,input.idempotencyKey,input.name,input.origin,input.description,encrypted)
-      .first<{ revision: number }>();
+      .bind(this.tenant,input.id,input.expectedRevision,input.idempotencyKey,input.name,input.origin,input.description,encrypted,
+        ...(change ? [change.mark] : []));
+    const written=change ? (await this.db.batch<{revision:number}>([
+      change.claim(`EXISTS(SELECT 1 FROM bearer_connections WHERE tenant_id=?1 AND id=?4 AND encrypted_payload IS NOT NULL)
+        AND ${collectionRevision}=?5 AND NOT EXISTS(SELECT 1 FROM bearer_changes WHERE tenant_id=?1 AND idempotency_key=?6)`,
+        input.id,input.expectedRevision,input.idempotencyKey),
+      append,...change.finish(),
+    ]))[1].results[0] : await append.first<{revision:number}>();
     if (written) return { revision: written.revision, duplicate: false };
     const previous = await this.change(input.idempotencyKey);
     if (previous) {
@@ -67,16 +81,16 @@ export class D1BearerConnections {
     const found = collection.integrations.some(connection => connection.id === input.id);
     if (!found && mode !== "create") throw new ServiceError(404, "not_found", "Integration not found.");
     if (collection.revision !== input.expectedRevision) throw new StaleIntegrationRevisionError(collection.revision);
-    throw new ServiceError(409, "conflict", "Integration already exists.");
+    throw new ServiceError(409,"conflict",change?"Integration impact changed. Review a new preview before removing it.":"Integration already exists.");
   }
 
-  async remove(id: string, expectedRevision: number, idempotencyKey: string) {
+  async remove(id: string, expectedRevision: number, idempotencyKey: string, change?:D1IntegrationChange) {
     const current = await this.get(id);
     return this.write({ id, expectedRevision, idempotencyKey, kind: "bearer", operation: "delete",
-      name: current?.name ?? "Deleted", origin: current?.origin ?? "https://deleted.invalid", description: current?.description ?? null }, "delete");
+      name: current?.name ?? "Deleted", origin: current?.origin ?? "https://deleted.invalid", description: current?.description ?? null }, "delete", change);
   }
 
-  async removeAtRevision(record: Omit<RecordRow, "encrypted_payload">, expectedRevision: number) {
-    return this.write({ ...record, expectedRevision, idempotencyKey: crypto.randomUUID(), kind: "bearer", operation: "delete" }, "delete");
+  async removeAtRevision(record: Omit<RecordRow, "encrypted_payload">, expectedRevision: number, change:D1IntegrationChange) {
+    return this.write({ ...record, expectedRevision, idempotencyKey: crypto.randomUUID(), kind: "bearer", operation: "delete" }, "delete", change);
   }
 }
