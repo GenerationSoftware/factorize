@@ -14,7 +14,7 @@ import type { Env, OAuthProps } from "../../types";
 import { type Principal, activeGrantScopes, authorized } from "./subscription-access";
 import { defaultLifetime, maxLifetime } from "./delivery-policy";
 
-async function digest(value: string) {
+export async function digest(value: string) {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -32,7 +32,7 @@ export function requestPrincipal(auth: OAuthProps): Principal {
   };
 }
 
-async function subscriptionKey(auth: OAuthProps, input: z.infer<typeof unsubscribeEventInput>) {
+export async function subscriptionKey(auth: OAuthProps, input: z.infer<typeof unsubscribeEventInput>) {
   const principal = requestPrincipal(auth);
   const url = canonicalCallbackURL(input.delivery.url);
   if (!url) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Expected an HTTPS callback URL without credentials or a fragment.");

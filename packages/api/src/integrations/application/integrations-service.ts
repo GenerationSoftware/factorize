@@ -1,3 +1,5 @@
+import { D1ProviderRemoval } from "./d1-provider-removal";
+import { providerConnections } from "../../credentials/storage/d1-provider-connections";
 import { fetchWithoutRedirects } from "../../transport/http/fetch-without-redirects";
 import { HetznerConnectionRepository } from "../../credentials/storage/hetzner-connection-repository";
 import { HetznerInventoryService } from "./hetzner-inventory";
@@ -21,7 +23,7 @@ import { databaseFor } from "../../postgres/database";
 import { CredentialRepository, IntegrationIdempotencyConflictError, IntegrationValidationError, StaleIntegrationRevisionError } from "../../credentials/storage/credential-repository";
 import { XConnectionRepository } from "../../credentials/storage/x-connection-repository";
 import { createXPKCE, signXOAuthState, validateXOAuthScopes, type XOAuthScope } from "../providers/x-oauth";
-import { GitHubRepository } from "../../credentials/storage/github-repository";
+import { githubInstallations } from "../../credentials/storage/d1-github-installations";
 import { IntegrationService } from "./integration-service";
 import { ProviderCatalog } from "./provider-catalog";
 import { AGENT_SCOPES } from "../../access-control/domain/scopes";
@@ -41,7 +43,7 @@ export class IntegrationsService {
 
   private integrations() { return new IntegrationService(databaseFor(this.env), this.auth.tenantId, signingConfig(this.env).credentialKey); }
 
-  private providers() { return new ProviderCatalog(databaseFor(this.env), this.env, this.auth.tenantId); }
+  private providers() { return new ProviderCatalog(this.env,this.auth.tenantId); }
 
   private removal() { return new IntegrationRemoval(databaseFor(this.env),this.auth,signingConfig(this.env).sessionSecret,signingConfig(this.env).credentialKey); }
 
@@ -99,7 +101,7 @@ export class IntegrationsService {
     catch (error) { if (error instanceof AgentApiError && error.status===404) return {deleted:false}; throw error; }
   }
 
-  async listGitHubInstallations() { await this.authorize("integrations:read"); return publicValue(z.array(githubInstallation), JSON.parse(JSON.stringify(await new GitHubRepository(databaseFor(this.env), this.auth.tenantId).installations()))); }
+  async listGitHubInstallations() { await this.authorize("integrations:read"); return publicValue(z.array(githubInstallation), JSON.parse(JSON.stringify(await githubInstallations(this.env,this.auth.tenantId).installations()))); }
 
   async listTailIntegrations() { await this.authorize("integrations:read"); return publicValue(z.array(tailIntegration), await new IntegrationService(databaseFor(this.env), this.auth.tenantId, signingConfig(this.env).credentialKey).tails()); }
 
@@ -128,18 +130,34 @@ export class IntegrationsService {
     return publicValue(z.array(exeConnection), (await this.integrations().status()).exeConnections);
   }
 
-  async integrationStatus() { await this.authorize("integrations:read"); return publicValue(integrationStatus, await this.integrations().status()); }
+  async integrationStatus() {
+    await this.authorize("integrations:read");
+    if (!this.env.DB) return publicValue(integrationStatus,await this.integrations().status());
+    const connections = providerConnections(this.env,this.auth.tenantId);
+    const [linear,clickup] = await Promise.all([
+      connections.get<{organizationName?:string;viewerEmail?:string}>("linear"),
+      connections.get<{teamName?:string}>("clickup"),
+    ]);
+    return publicValue(integrationStatus,{
+      linear:linear ? {organizationName:linear.organizationName ?? null,viewerEmail:linear.viewerEmail ?? null} : null,
+      clickup:clickup ? {teamName:clickup.teamName ?? null} : null,exe:null,exeConnections:[],ampConnections:[],
+      cloudflareTail:{count:0,installations:[]},
+    });
+  }
 
   async saveExeIntegration(input: any) { await this.authorize("integrations:write"); return this.integrations().saveExe(input); }
 
   async previewIntegrationRemoval(input: unknown) {
     await this.authorizeOwnerSession("integrations:write");
-    return this.removal().preview(integrationRemovalTarget.parse(input));
+    const target = integrationRemovalTarget.parse(input);
+    if (this.env.DB) return new D1ProviderRemoval(this.env.DB,this.auth,signingConfig(this.env).sessionSecret).preview(target);
+    return this.removal().preview(target);
   }
 
   async confirmIntegrationRemoval(input: unknown) {
     await this.authorizeOwnerSession("integrations:write");
     const {kind,id,...confirmation} = integrationRemovalConfirmation.parse(input);
+    if (this.env.DB) return new D1ProviderRemoval(this.env.DB,this.auth,signingConfig(this.env).sessionSecret).confirm({kind,id},confirmation);
     const result = await this.removal().confirm({kind,id},confirmation);
     return {deleted:result.deleted};
   }
@@ -294,5 +312,7 @@ export class IntegrationsService {
 
   async githubIssueOptions(installationId: number, repositoryId: number) { await this.authorize("integrations:read"); return publicValue(providerOptions, await this.providers().githubIssueOptions(installationId, repositoryId)); }
 
-  async removeGitHubInstallation(id: number) { await this.authorize("integrations:write"); await this.removal().confirm({kind:"github",id:String(id)}); return { id, deleted: true }; }
+  async removeGitHubInstallation(id: number) { await this.authorize("integrations:write"); if (this.env.DB) await new D1ProviderRemoval(this.env.DB,this.auth,signingConfig(this.env).sessionSecret).confirm({kind:"github",id:String(id)});
+    else await this.removal().confirm({kind:"github",id:String(id)});
+    return { id, deleted: true }; }
 }

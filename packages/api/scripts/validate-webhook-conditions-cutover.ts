@@ -5,12 +5,8 @@ import { evaluateWebhookConditions } from "../src/triggers/domain/webhook-condit
 // @ts-expect-error Standalone deployment helper has no declaration file.
 import { restoreConditionsCutover } from "./webhook-conditions-cutover.mjs";
 const connection = new URL(process.env.DATABASE_URL!);
-if (process.argv.includes("--neon")) {
-  // This exact isolated endpoint was created via the documented Neon API.
-  // Reuse the CI-held role credential without retrieving or printing it.
-  connection.hostname = "ep-patient-voice-arpjw9pa.c-4.us-west-2.aws.neon.tech";
-} else assert.ok(["localhost", "127.0.0.1"].includes(connection.hostname));
-const client = new pg.Client({ connectionString: connection.href, ssl: connection.hostname.endsWith(".neon.tech") ? { rejectUnauthorized: false } : undefined });
+assert.ok(["localhost", "127.0.0.1"].includes(connection.hostname), "Use an isolated local PostgreSQL database.");
+const client = new pg.Client({ connectionString: connection.href });
 await client.connect();
 try {
   const sql = await readFile(new URL("../migrations/0013_webhook_conditions.sql", import.meta.url), "utf8");

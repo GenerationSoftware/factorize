@@ -86,16 +86,32 @@ async function authenticateDeviceClient(request: Request, env: Env, form: FormDa
   return Boolean(stored?.clientSecret && safeEqual(await sha256Hex(clientSecret), stored.clientSecret));
 }
 async function readDevice(env: Env, code: string): Promise<DeviceRecord | null> {
+  if (env.DB) {
+    const value = await env.DB.prepare("SELECT record FROM native_device_authorizations WHERE device_code=?1 AND expires_at>?2")
+      .bind(code,Date.now()).first<string>("record");
+    return value ? JSON.parse(value) as DeviceRecord : null;
+  }
   if (!env.DATABASE && !env.HYPERDRIVE) return env.OAUTH_KV?.get<DeviceRecord>(deviceKey(code), "json") ?? null;
   const [row] = await databaseFor(env).orm.select({ record: oauthDeviceAuthorizations.record }).from(oauthDeviceAuthorizations).where(and(eq(oauthDeviceAuthorizations.deviceCode, code), gt(oauthDeviceAuthorizations.expiresAt, new Date()))).limit(1);
   return row?.record as DeviceRecord | undefined ?? null;
 }
 async function deviceCodeForUser(env: Env, userCode: string): Promise<string | null> {
+  if (env.DB) return env.DB.prepare("SELECT device_code FROM native_device_authorizations WHERE user_code=?1 AND expires_at>?2")
+    .bind(normalizeUserCode(userCode),Date.now()).first<string>("device_code");
   if (!env.DATABASE && !env.HYPERDRIVE) return env.OAUTH_KV?.get(userKey(userCode)) ?? null;
   const [row] = await databaseFor(env).orm.select({ deviceCode: oauthDeviceAuthorizations.deviceCode }).from(oauthDeviceAuthorizations).where(and(eq(oauthDeviceAuthorizations.userCode, normalizeUserCode(userCode)), gt(oauthDeviceAuthorizations.expiresAt, new Date()))).limit(1);
   return row?.deviceCode ?? null;
 }
 async function writeDevice(env: Env, deviceCode: string, userCode: string, record: DeviceRecord): Promise<void> {
+  if (env.DB) {
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM native_device_authorizations WHERE user_code=?1 AND expires_at<=?2")
+        .bind(normalizeUserCode(userCode),Date.now()),
+      env.DB.prepare("INSERT INTO native_device_authorizations(device_code,user_code,record,expires_at) VALUES (?1,?2,?3,?4)")
+        .bind(deviceCode,normalizeUserCode(userCode),JSON.stringify(record),record.expiresAt*1000),
+    ]);
+    return;
+  }
   if (!env.DATABASE && !env.HYPERDRIVE) {
     await Promise.all([env.OAUTH_KV!.put(deviceKey(deviceCode), JSON.stringify(record), { expirationTtl: Math.max(1, record.expiresAt - Math.floor(Date.now() / 1000)) }), env.OAUTH_KV!.put(userKey(userCode), deviceCode, { expirationTtl: Math.max(1, record.expiresAt - Math.floor(Date.now() / 1000)) })]);
     return;
@@ -109,7 +125,7 @@ async function deleteDevice(env: Env, deviceCode: string, userCode?: string): Pr
 
 export async function deviceAuthorization(request: Request, env: Env, oauth: OAuthHelpers, supportedScopes: string[]): Promise<Response> {
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { Allow: "POST" } });
-  if (!env.OAUTH_KV && !env.DATABASE && !env.HYPERDRIVE) return oauthError("server_error", "OAuth storage is unavailable.", 500);
+  if (!env.OAUTH_KV && !env.DATABASE && !env.HYPERDRIVE && !env.DB) return oauthError("server_error", "OAuth storage is unavailable.", 500);
   const form = await request.formData();
   const basic = basicCredentials(request);
   const clientId = basic?.clientId ?? String(form.get("client_id") ?? "");
@@ -119,7 +135,7 @@ export async function deviceAuthorization(request: Request, env: Env, oauth: OAu
   if (!await authenticateDeviceClient(request, env, form, client)) return oauthError("invalid_client", "Client authentication failed.", 401);
   if (!client.redirectUris.length) return oauthError("unauthorized_client", "The client must have a registered redirect URI.");
   const requested = String(form.get("scope") ?? "").split(/\s+/).filter(Boolean);
-  const invalidScope = requested.find(value => !supportedScopes.includes(value) && !isIntegrationScope(value));
+  const invalidScope = requested.find(value => !supportedScopes.includes(value) && (env.DB || !isIntegrationScope(value)));
   if (invalidScope) return oauthError("invalid_scope", `Unsupported scope: ${invalidScope}`);
   const resource = String(form.get("resource") ?? `${appConfig(env).origin}/mcp`);
   if (resource !== `${appConfig(env).origin}/mcp`) return oauthError("invalid_target", "The resource must be the Factorize MCP endpoint.");
@@ -153,12 +169,13 @@ export async function deviceAuthorization(request: Request, env: Env, oauth: OAu
 }
 
 export async function deviceToken(request: Request, env: Env, oauthProvider: { fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> }, ctx: ExecutionContext): Promise<Response> {
-  if (!env.OAUTH_KV && !env.DATABASE && !env.HYPERDRIVE) return oauthError("server_error", "OAuth storage is unavailable.", 500);
+  if (!env.OAUTH_KV && !env.DATABASE && !env.HYPERDRIVE && !env.DB) return oauthError("server_error", "OAuth storage is unavailable.", 500);
   const form = await request.formData();
   const deviceCode = String(form.get("device_code") ?? "");
   const basic = basicCredentials(request);
   const clientId = basic?.clientId ?? String(form.get("client_id") ?? "");
   if (!deviceCode || !clientId) return oauthError("invalid_request", "device_code and client_id are required.");
+  if (env.DB) return deviceD1Token(env.DB,request,env,oauthProvider,ctx,form,deviceCode,clientId);
   const process = async (transaction?: DatabaseClient): Promise<Response> => {
     const record = transaction ? (await transaction.query("SELECT record FROM app.oauth_device_authorizations WHERE device_code=$1 FOR UPDATE", [deviceCode])).rows[0]?.record as DeviceRecord | undefined : await readDevice(env, deviceCode);
 
@@ -181,17 +198,7 @@ export async function deviceToken(request: Request, env: Env, oauthProvider: { f
     }
     if (!record.authorizationCode) return oauthError("server_error", "The approved device grant is incomplete.", 500);
 
-    const exchange = new URLSearchParams();
-    form.forEach((value, key) => { if (key === "client_id" || key === "client_secret") exchange.append(key, String(value)); });
-    exchange.set("grant_type", "authorization_code");
-    exchange.set("code", record.authorizationCode);
-    exchange.set("redirect_uri", record.redirectUri);
-    exchange.set("code_verifier", await verifier(deviceCode, signingConfig(env).sessionSecret));
-    exchange.set("resource", record.resource);
-    const headers = new Headers({ "Content-Type": "application/x-www-form-urlencoded" });
-    const authorization = request.headers.get("Authorization");
-    if (authorization) headers.set("Authorization", authorization);
-    const response = await oauthProvider.fetch(new Request(`${appConfig(env).origin}/oauth/token`, { method: "POST", headers, body: exchange }), env, ctx);
+    const response = await exchangeDeviceAuthorization(request,env,oauthProvider,ctx,form,record,deviceCode);
     if (response.ok) {
       if (transaction) await transaction.query("DELETE FROM app.oauth_device_authorizations WHERE device_code=$1", [deviceCode]);
       else await deleteDevice(env, deviceCode);
@@ -201,8 +208,66 @@ export async function deviceToken(request: Request, env: Env, oauthProvider: { f
   return env.DATABASE || env.HYPERDRIVE ? databaseFor(env).transaction(process) : process();
 }
 
+async function exchangeDeviceAuthorization(request: Request, env: Env,
+  oauthProvider: {fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response>}, ctx: ExecutionContext,
+  form: FormData, record: DeviceRecord, deviceCode: string) {
+  const exchange = new URLSearchParams();
+  form.forEach((value, key) => { if (key === "client_id" || key === "client_secret") exchange.append(key, String(value)); });
+  exchange.set("grant_type", "authorization_code");
+  exchange.set("code", record.authorizationCode!);
+  exchange.set("redirect_uri", record.redirectUri);
+  exchange.set("code_verifier", await verifier(deviceCode, signingConfig(env).sessionSecret));
+  exchange.set("resource", record.resource);
+  const headers = new Headers({ "Content-Type": "application/x-www-form-urlencoded" });
+  const authorization = request.headers.get("Authorization");
+  if (authorization) headers.set("Authorization", authorization);
+  return oauthProvider.fetch(new Request(`${appConfig(env).origin}/oauth/token`, { method: "POST", headers, body: exchange }), env, ctx);
+}
+
+async function deviceD1Token(db: D1Database, request: Request, env: Env,
+  oauthProvider: {fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response>}, ctx: ExecutionContext,
+  form: FormData, deviceCode: string, clientId: string) {
+  for (let attempt=0;attempt<4;attempt++) {
+    const row = await db.prepare(`SELECT record,revision,exchange_claim,exchange_expires_at FROM native_device_authorizations
+      WHERE device_code=?1 AND expires_at>?2`).bind(deviceCode,Date.now())
+      .first<{record:string;revision:number;exchange_claim:string|null;exchange_expires_at:number|null}>();
+    if (!row) return oauthError("expired_token","The device code has expired.");
+    const record: DeviceRecord = JSON.parse(row.record);
+    if (record.clientId!==clientId) return oauthError("invalid_grant","The device code was not issued to this client.");
+    if (!await authenticateDeviceClient(request,env,form,{
+      clientId:record.clientId,redirectUris:[record.redirectUri],tokenEndpointAuthMethod:record.tokenEndpointAuthMethod,
+    })) return oauthError("invalid_client","Client authentication failed.",401);
+    if (record.status==="denied") return oauthError("access_denied","The resource owner denied the request.");
+    const now = Date.now(), seconds = Math.floor(now/1000);
+    if (row.exchange_claim && (row.exchange_expires_at ?? 0)>now) return oauthError("slow_down","An exchange is already in progress.");
+    const early = record.lastPolledAt!==undefined && seconds-record.lastPolledAt<record.interval;
+    if (early) record.interval+=5;
+    record.lastPolledAt=seconds;
+    const claim = !early && record.status==="approved" && record.authorizationCode ? crypto.randomUUID() : null;
+    const changed = await db.prepare(`UPDATE native_device_authorizations SET
+      record=?3,revision=revision+1,exchange_claim=?4,exchange_expires_at=?5
+      WHERE device_code=?1 AND revision=?2 AND expires_at>?6 AND (exchange_claim IS NULL OR exchange_expires_at<=?6)
+      RETURNING device_code`).bind(deviceCode,row.revision,JSON.stringify(record),claim,claim ? now+60_000 : null,now).first();
+    if (!changed) continue;
+    if (early) return oauthError("slow_down",`Poll no more often than every ${record.interval} seconds.`);
+    if (record.status==="pending") return oauthError("authorization_pending","The resource owner has not completed authorization.");
+    if (!claim) return oauthError("server_error","The approved device grant is incomplete.",500);
+    let success = false;
+    try {
+      const response = await exchangeDeviceAuthorization(request,env,oauthProvider,ctx,form,record,deviceCode);
+      success=response.ok;
+      return response;
+    } finally {
+      const sql = success ? "DELETE FROM native_device_authorizations WHERE device_code=?1 AND exchange_claim=?2" :
+        "UPDATE native_device_authorizations SET exchange_claim=NULL,exchange_expires_at=NULL WHERE device_code=?1 AND exchange_claim=?2";
+      await db.prepare(sql).bind(deviceCode,claim).run();
+    }
+  }
+  return oauthError("slow_down","An exchange is already in progress.");
+}
+
 export async function deviceVerification(request: Request, env: Env, oauth: OAuthHelpers, session: { tenantId: string; userId: string; email: string; sessionVersion: number }): Promise<Response> {
-  if (!env.OAUTH_KV && !env.DATABASE && !env.HYPERDRIVE) return new Response("OAuth storage is unavailable", { status: 500 });
+  if (!env.OAUTH_KV && !env.DATABASE && !env.HYPERDRIVE && !env.DB) return new Response("OAuth storage is unavailable", { status: 500 });
   const url = new URL(request.url);
   const form = request.method === "POST" ? await request.formData() : null;
   const suppliedCode = String(form?.get("user_code") ?? url.searchParams.get("user_code") ?? "");
@@ -228,6 +293,7 @@ export async function decideDevice(env: Env, oauth: OAuthHelpers, session: { ten
   const normalized = normalizeUserCode(userCode);
   const code = normalized.length === 8 ? await deviceCodeForUser(env, normalized) : null;
   if (!code) return null;
+  if (env.DB) return decideD1Device(env.DB,env,oauth,session,code,normalized,decision);
   const authorize = async (record: DeviceRecord | null, write: (record: DeviceRecord) => Promise<void>, sql?: DatabaseClient) => {
     if (!record || record.status !== "pending" || record.expiresAt <= Math.floor(Date.now() / 1000)) return null;
     if (decision === "deny") { record.status = "denied"; await write(record); return { status: "denied" as const }; }
@@ -253,6 +319,63 @@ export async function decideDevice(env: Env, oauth: OAuthHelpers, session: { ten
     if (result) await client.query("UPDATE app.oauth_connections SET used_at=now(),ready=false WHERE kind='device' AND device_user_code=$1 AND used_at IS NULL", [normalized]);
     return result;
   });
+}
+
+async function decideD1Device(db: D1Database,env: Env,oauth: OAuthHelpers,
+  session:{tenantId:string;userId:string;sessionVersion:number},code:string,userCode:string,decision:"allow"|"deny") {
+  const claim = crypto.randomUUID(), id = crypto.randomUUID(), issuance = crypto.randomUUID(), now = Date.now();
+  const [reserved] = await db.batch<{record:string}>([
+    db.prepare(`UPDATE native_device_authorizations SET decision_claim=?2,revision=revision+1
+      WHERE device_code=?1 AND expires_at>?3 AND decision_claim IS NULL AND record->>'status'='pending'
+        AND EXISTS (SELECT 1 FROM native_accounts a JOIN auth_users u ON u.id=a.user_id AND u.email_verified=1
+          WHERE (a.tenant_id,a.user_id,a.session_version)=(?4,?5,?6)) RETURNING record`)
+      .bind(code,claim,now,session.tenantId,session.userId,session.sessionVersion),
+    db.prepare(`INSERT INTO oauth_installations
+      (tenant_id,user_id,id,client_id,redirect_uri,selected_scopes,active_scopes,display_name,created_at)
+      SELECT ?4,?5,?6,record->>'clientId',record->>'redirectUri',record->'scope','[]',record->>'clientName',?3
+      FROM native_device_authorizations WHERE (device_code,decision_claim)=(?1,?2) AND ?7='allow'`)
+      .bind(code,claim,now,session.tenantId,session.userId,id,decision),
+    db.prepare(`INSERT INTO native_oauth_issuances
+      (id,tenant_id,user_id,installation_id,session_version,expected_revision,selected_scopes,credential_scopes,expires_at)
+      SELECT ?3,?4,?5,?6,?7,0,record->'scope',record->'scope',expires_at
+      FROM native_device_authorizations WHERE (device_code,decision_claim)=(?1,?2) AND ?8='allow'`)
+      .bind(code,claim,issuance,session.tenantId,session.userId,id,session.sessionVersion,decision),
+  ]);
+  if (!reserved.results[0]) return null;
+  let authorizationCode: string | null = null;
+  try {
+    if (decision==="allow") {
+      const record: DeviceRecord = JSON.parse(reserved.results[0].record);
+      const props: OAuthProps = {tenantId:session.tenantId,userId:session.userId,sessionVersion:session.sessionVersion,
+        scopes:record.scope,authMethod:"oauth",explicitIntegrationScopes:true,oauthInstallationId:id,oauthIssuanceId:issuance};
+      const request: AuthRequest = {
+        responseType:"code",clientId:record.clientId,redirectUri:record.redirectUri,scope:record.scope,state:"",
+        codeChallenge:record.codeChallenge,codeChallengeMethod:"S256",resource:record.resource,issuer:appConfig(env).origin,
+      };
+      const {redirectTo} = await oauth.completeAuthorization({request,userId:session.userId,
+        metadata:{tenantId:session.tenantId,oauthInstallationId:id,explicitIntegrationScopes:true},
+        scope:record.scope,props,revokeExistingGrants:false});
+      authorizationCode=new URL(redirectTo).searchParams.get("code");
+      if (!authorizationCode) throw new Error("Incomplete device authorization.");
+    }
+  } catch (error) {
+    await db.batch([
+      db.prepare("DELETE FROM oauth_installations WHERE (tenant_id,user_id,id)=(?1,?2,?3) AND active_grant_id IS NULL")
+        .bind(session.tenantId,session.userId,id),
+      db.prepare("UPDATE native_device_authorizations SET decision_claim=NULL WHERE (device_code,decision_claim)=(?1,?2)")
+        .bind(code,claim),
+    ]);
+    throw error;
+  }
+  const status = decision==="allow" ? "approved" as const : "denied" as const;
+  const [completed] = await db.batch([
+    db.prepare(`UPDATE native_device_authorizations SET record=json_set(record,'$.status',?3,'$.authorizationCode',?4),revision=revision+1
+      WHERE (device_code,decision_claim)=(?1,?2) AND expires_at>?5 RETURNING device_code`).bind(code,claim,status,authorizationCode,Date.now()),
+    db.prepare(`UPDATE native_oauth_connections SET used_at=?2,ready_version=NULL WHERE kind='device' AND device_user_code=?1 AND used_at IS NULL
+      AND EXISTS(SELECT 1 FROM native_device_authorizations WHERE (device_code,decision_claim)=(?3,?4)
+        AND record->>'status' IN ('approved','denied'))`).bind(userCode,Date.now(),code,claim),
+  ]);
+  return completed.results.length ? {status} : null;
 }
 
 export async function addDeviceMetadata(response: Response, appOrigin: string): Promise<Response> {

@@ -1,3 +1,4 @@
+import { pruneD1Totp } from "../auth/application/d1-totp";
 import { pruneCloudflareOAuth } from "../integrations/providers/cloudflare-oauth";
 
 import { pruneTotp } from "../auth/application/totp";
@@ -15,6 +16,23 @@ import { pruneAccessControl, pruneBrowserSessions } from "../access-control/stor
 import { pruneVmGrants } from "../vm-grants/storage/maintenance";
 
 export async function runScheduledMaintenance(env: Env) {
+    if (env.DB) {
+      const now = Date.now();
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM revoked_browser_sessions WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM auth_verification_tokens WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM auth_password_reset_tokens WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM native_google_attempts WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM native_oauth_connections WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM native_oauth_previews WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM native_oauth_issuances WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM native_device_authorizations WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM github_setup_states WHERE expires_at<=?1").bind(now),
+      ]);
+      await pruneD1Totp(env.DB,now);
+      if (env.SCHEDULER) await env.SCHEDULER.get(env.SCHEDULER.idFromName("global")).fetch("https://scheduler/wake", { method: "POST" });
+      return;
+    }
     // Ensure the alarm sweep starts even if a producer's immediate wake was missed.
     await wakeMcpDeliveries(env).catch(() => {});
     const db = databaseFor(env);

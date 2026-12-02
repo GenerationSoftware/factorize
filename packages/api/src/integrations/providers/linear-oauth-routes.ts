@@ -1,10 +1,9 @@
 import { fetchWithoutRedirects } from "../../transport/http/fetch-without-redirects";
 import { browserOwner as owner } from "../../auth/transport/browser-owner";
-import { databaseFor } from "../../postgres/database";
 import type { BrowserRouter } from "../../runtime/browser-router";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { readSetupState, signSetupState } from "./github";
-import { ConnectionRepository } from "../../credentials/storage/connection-repository";
+import { providerConnections } from "../../credentials/storage/d1-provider-connections";
 
 export function mountLinearOAuthRoutes(app: BrowserRouter) {
   app.get("/auth/linear", async (c) => {
@@ -33,7 +32,7 @@ export function mountLinearOAuthRoutes(app: BrowserRouter) {
     const organization = me.data?.organization;
     const viewer = me.data?.viewer;
     if (!organization?.id || !viewer?.id) return c.text("Could not identify Linear workspace", 502);
-    const connected = await new ConnectionRepository(databaseFor(c.env), session.tenantId, c.env.CREDENTIAL_ENCRYPTION_KEY).putLinear(organization.id, { accessToken: tokens.access_token, refreshToken: tokens.refresh_token, accessTokenExpiresAt: Number.isFinite(tokens.expires_in) ? new Date(Date.now() + tokens.expires_in! * 1000).toISOString() : null, organizationId: organization.id, organizationName: organization.name, viewerId: viewer.id, viewerEmail: viewer.email });
+    const connected = await providerConnections(c.env,session.tenantId).putLinear(organization.id, { accessToken: tokens.access_token, refreshToken: tokens.refresh_token, accessTokenExpiresAt: Number.isFinite(tokens.expires_in) ? new Date(Date.now() + tokens.expires_in! * 1000).toISOString() : null, organizationId: organization.id, organizationName: organization.name, viewerId: viewer.id, viewerEmail: viewer.email });
     if (!connected) return c.text("This Linear workspace is already connected to another Factorize workspace. Sign in to that Factorize account to manage it.", 409);
     return c.redirect("/integrations");
   });

@@ -1,23 +1,14 @@
-# PostgreSQL migrations
+# Local PostgreSQL validation migrations
 
-`../src/postgres/schema.ts` is the canonical Drizzle representation of the
-deployed `app` schema. These SQL files remain the immutable deployment history;
-schema changes must update both the Drizzle model and a forward-only migration.
-The application migration runner, rather than `drizzle-kit push`, applies them.
-
-These reviewed SQL migrations run outside Worker request handling. Apply them
-with a schema-owner connection:
+Production uses the `DB` Cloudflare D1 binding and the migrations in
+[`../d1-migrations`](../d1-migrations). This directory retains the PostgreSQL
+schema and migration history used by the remaining local validation suites.
+Use an isolated local database for these commands.
 
 ```bash
 DATABASE_URL=postgresql://... npm run db:migrate --workspace=factorize
 DATABASE_URL=postgresql://... npm run db:verify --workspace=factorize
 ```
-
-The runner serializes concurrent deploys with a PostgreSQL advisory lock and
-records each applied filename in `app.schema_migrations`. Verify migrations on
-an isolated Neon branch before applying them to production. The application
-must connect through Hyperdrive with a least-privilege role; do not commit its
-connection string or expose it as a Worker variable.
 
 The initial schema deliberately excludes the inert legacy `pipes`,
 `deliveries`, and `flow_events` tables. Every application-owned relationship

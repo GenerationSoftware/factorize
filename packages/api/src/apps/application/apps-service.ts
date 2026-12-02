@@ -1,4 +1,5 @@
 import { decideOidcConsent, inspectOidcConsent, oidcConsentInput, oidcConsentPreview } from "../../auth/transport/oidc-provider";
+import { D1AppsRepository } from "../storage/d1-apps-repository";
 import { AppsRepository } from "../storage/apps-repository";
 import { appRegistrationInput, appRegistrationUpdate, appSecret, connectedApp, registeredApp } from "../api/apps-contracts";
 
@@ -13,7 +14,10 @@ import { ServiceError, publicValue } from "../../service-contract";
 export class AppsService {
   constructor(private env: Env, private auth: OAuthProps, private authorize: (scope: (typeof AGENT_SCOPES)[number]) => Promise<void>, private authorizeOwnerSession: (scope: (typeof AGENT_SCOPES)[number]) => Promise<void>) {}
 
-  private apps() { return new AppsRepository(databaseFor(this.env), this.auth.tenantId); }
+  private apps() {
+    return this.env.DB ? new D1AppsRepository(this.env.DB, this.auth.tenantId)
+      : new AppsRepository(databaseFor(this.env), this.auth.tenantId);
+  }
 
   async inspectAppConsent(requestId: string) {
     await this.authorizeOwnerSession("team:read");

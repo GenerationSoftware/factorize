@@ -35,7 +35,7 @@ export type GoogleIdentity = { userId: string; tenantId: string; email: string; 
 const fail = (status: number, message: string) => ({ status, message } as const);
 const expired = () => fail(400, "This Google sign-in expired. Start again from Factorize.");
 
-async function digestFor(request: Request, env: Env) {
+export async function digestFor(request: Request, env: Env) {
   const browser = requestCookie(request, cookieName(env));
   return browser && /^[A-Za-z0-9_-]{43}$/.test(browser) ? tokenDigest(browser, signingConfig(env).sessionSecret) : null;
 }
@@ -47,6 +47,14 @@ export async function startGoogleSignIn(env: Env, returnTo: string, connectionId
     (id,browser_digest,verifier,nonce,return_to,connection_id,password_user_id,totp_settings_version,expires_at)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,now()+interval '10 minutes')`,
     [id, await tokenDigest(browser, signingConfig(env).sessionSecret), verifier, nonce, returnTo, connectionId ?? null, passwordUserId ?? null, totpSettingsVersion ?? null]);
+  return googleAuthorization(env,id,browser,verifier,nonce);
+}
+
+export function googleAttemptSecrets() {
+  return { id: crypto.randomUUID(), browser: random(), verifier: random(), nonce: random() };
+}
+
+export async function googleAuthorization(env: Env, id: string, browser: string, verifier: string, nonce: string) {
   const target = new URL(authorizationUrl);
   target.search = new URLSearchParams({
     client_id: googleConfig(env).clientId!, redirect_uri: redirectUri(env), response_type: "code", scope: "openid email",
@@ -93,7 +101,7 @@ function decodePart(input: string) {
   const padded = input.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - input.length % 4) % 4);
   return Uint8Array.from(atob(padded), char => char.charCodeAt(0));
 }
-async function exchangeGoogleCode(env: Env, attempt: Attempt, code: string) {
+export async function exchangeGoogleCode(env: Env, attempt: Pick<Attempt, "verifier" | "nonce">, code: string) {
   const id_token = await requestGoogleIdToken({
     grant_type: "authorization_code", code, client_id: googleConfig(env).clientId!, client_secret: googleConfig(env).clientSecret!,
     redirect_uri: redirectUri(env), code_verifier: attempt.verifier!,

@@ -8,6 +8,7 @@ export type OAuthProps = {
   sessionVersion: number;
   scopes: string[];
   accessTokenId?: string;
+  oidcAccessDigest?: string;
   /** Current provider grant, changed when an installation is reauthorized. */
   oauthGrantId?: string;
   /** Server-issued stable connection anchor; never used as a credential. */

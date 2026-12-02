@@ -14,7 +14,7 @@ registered in `packages/api/src/protected-api.ts`.
 ## API and schema changes
 
 1. Add or change an authorized and validated API operation in the executable API catalog.
-2. Add the matching SQL migration and Drizzle schema update. Migrations are forward-only; destructive data removal must be explicit and tested against the isolated local database.
+2. Add a forward-only D1 migration in `packages/api/d1-migrations` for production schema changes. Test against an isolated local D1 database. PostgreSQL fixtures still use the local Drizzle schema and `packages/api/migrations`.
 3. Run `npm run generate` to refresh the OpenAPI document, API client, and embedded workflow Skills.
 4. Update the browser frontend to call the documented API client operation.
 5. Add or retain focused contract, tenant-boundary, browser, and database coverage for the changed behavior. Delete tests for retired features rather than keeping dead compatibility expectations.
@@ -42,6 +42,8 @@ Deploy the Worker and its additive API contract before deploying static
 frontend assets. Keep the Worker identity, bindings, scheduler Durable Object,
 OAuth data, and migration history stable. The deploy process retains recent
 hashed assets so already-open frontend tabs continue to load their chunks.
+
+The production workflow applies pending migrations to `factorize-production` before deploying the Worker.
 
 Before static cutover, confirm the API contract marker and run the public
 routing checks. After deployment, verify static deep links, immutable assets,
