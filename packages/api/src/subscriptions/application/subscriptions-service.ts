@@ -1,3 +1,7 @@
+import { subscribeD1McpEvent, unsubscribeD1McpEvent } from "./d1-subscription-lifecycle";
+import { acknowledgeD1Events,getD1Processing,replayD1Events,setD1Processing } from "./d1-subscription-processing";
+import { readD1SubscriptionOccurrences,readD1Subscriptions } from "../storage/d1-subscription-read";
+import { wakeMcpDeliveries } from "./wake-delivery";
 import { readOccurrenceSummaries } from "../../events/storage/occurrence-summary-repository";
 import { subscriptionOccurrenceSummaryPage, parseOccurrenceSummaryCursor } from "../../events/api/event-contracts";
 
@@ -27,20 +31,25 @@ export class SubscriptionsService {
 
   async listDashboardEventSubscriptions() {
     await this.authorizeOwnerSession("triggers:read");
-    return publicValue(eventSubscriptionList, await readEventSubscriptions(databaseFor(this.env), this.auth.tenantId, this.auth.userId));
+    return publicValue(eventSubscriptionList, this.env.DB
+      ? await readD1Subscriptions(this.env.DB,this.auth.tenantId,this.auth.userId)
+      : await readEventSubscriptions(databaseFor(this.env), this.auth.tenantId, this.auth.userId));
   }
 
   async getDashboardEventSubscription(id: string) {
     await this.authorizeOwnerSession("triggers:read");
-    const [result] = await readEventSubscriptions(databaseFor(this.env), this.auth.tenantId, this.auth.userId, id);
+    const [result] = this.env.DB ? await readD1Subscriptions(this.env.DB,this.auth.tenantId,this.auth.userId,id)
+      : await readEventSubscriptions(databaseFor(this.env), this.auth.tenantId, this.auth.userId, id);
     if (!result) throw new ServiceError(404, "not_found", "Event subscription not found");
     return publicValue(eventSubscription, result);
   }
 
   async listSubscriptionOccurrences(id: string, limit: number, cursor?: string) {
     await this.authorizeOwnerSession("triggers:read");
-    const result = await readOccurrenceSummaries(databaseFor(this.env), this.auth.tenantId,
-      { kind: "subscription", id, userId: this.auth.userId }, limit, this.occurrenceSummaryBoundary(id, cursor));
+    const boundary = this.occurrenceSummaryBoundary(id,cursor);
+    const result = this.env.DB
+      ? await readD1SubscriptionOccurrences(this.env.DB,this.auth.tenantId,this.auth.userId,id,limit,boundary)
+      : await readOccurrenceSummaries(databaseFor(this.env),this.auth.tenantId,{kind:"subscription",id,userId:this.auth.userId},limit,boundary);
     if (!result) throw new ServiceError(404, "not_found", "Event subscription not found");
     return publicValue(subscriptionOccurrenceSummaryPage, result);
   }
@@ -61,31 +70,49 @@ export class SubscriptionsService {
 
   async mcpSubscribeEvent(input: z.infer<typeof subscribeEventInput>) {
     await this.authorize("triggers:read");
+    if (this.env.DB) return subscribeD1McpEvent(this.env.DB,this.env,this.auth,input);
     return subscribeMcpEvent(this.env, this.auth, input);
   }
 
   async mcpUnsubscribeEvent(input: z.infer<typeof unsubscribeEventInput>) {
     await this.authorize("triggers:read");
+    if (this.env.DB) return unsubscribeD1McpEvent(this.env.DB,this.auth,input);
     return unsubscribeMcpEvent(this.env, this.auth, input);
   }
 
   async getEventProcessing(subscriptionId: string) {
     await this.authorize("triggers:read");
+    if (this.env.DB) return getD1Processing(this.env.DB,this.auth,subscriptionId);
     return getProcessingAcknowledgments(this.env, this.auth, subscriptionId);
   }
 
   async setEventProcessing(input: z.infer<typeof setProcessingAcknowledgmentsInput>) {
     await this.authorize("triggers:read");
+    if (this.env.DB) {
+      const result = await setD1Processing(this.env.DB,this.auth,input);
+      await wakeMcpDeliveries(this.env).catch(()=>{});
+      return result;
+    }
     return setProcessingAcknowledgments(this.env, this.auth, input);
   }
 
   async acknowledgeEventProcessing(input: z.infer<typeof acknowledgeEventsInput>) {
     await this.authorize("triggers:read");
+    if (this.env.DB) {
+      const result = await acknowledgeD1Events(this.env.DB,this.auth,input);
+      await wakeMcpDeliveries(this.env).catch(()=>{});
+      return result;
+    }
     return acknowledgeEvents(this.env, this.auth, input);
   }
 
   async replayEventProcessing(subscriptionId: string, ids: string[]) {
     await this.authorize("triggers:read");
+    if (this.env.DB) {
+      const result = await replayD1Events(this.env.DB,this.auth,subscriptionId,ids);
+      await wakeMcpDeliveries(this.env).catch(()=>{});
+      return result;
+    }
     return replayUnacknowledgedEvents(this.env, this.auth, subscriptionId, ids);
   }
 }

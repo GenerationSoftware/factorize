@@ -1,3 +1,5 @@
+import { d1DeliveryBatchSize,dispatchD1McpEvents } from "../subscriptions/application/d1-subscription-delivery";
+import { nextD1DeliveryDelay } from "../subscriptions/storage/d1-delivery-leases";
 import { nextD1ScheduleDelay, processD1Schedules } from "../triggers/application/d1-automation-scheduler";
 import { processProxyOperation } from "../proxy/application/proxy-operations";
 import { DurableObject } from "cloudflare:workers";
@@ -38,8 +40,10 @@ export class AlarmCoordinator extends DurableObject<Env> {
       if (operation) return;
       let delay = 60_000;
       try {
-        if (await processD1Schedules(this.env.DB)) delay = 100;
-        else delay = await nextD1ScheduleDelay(this.env.DB);
+        const schedules = await processD1Schedules(this.env.DB);
+        const delivered = await dispatchD1McpEvents(this.env.DB,this.eventEnv());
+        delay = schedules || delivered===d1DeliveryBatchSize ? 100 :
+          Math.min(await nextD1ScheduleDelay(this.env.DB),await nextD1DeliveryDelay(this.env.DB));
       } finally {
         await this.schedule(delay);
       }

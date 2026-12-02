@@ -169,19 +169,29 @@ export class D1EventDefinitions {
   }
 
   async deliveryDiagnostics(id: string) {
-    type Delivery = { subscription_id: string; status: string; attempts: number; last_outcome: string | null; next_attempt_at: number; updated_at: number; http_status: number | null };
+    type Delivery = {
+      subscription_id: string; status: "pending" | "sending" | "accepted" | "failed"; attempts: number;
+      last_outcome: string | null; next_attempt_at: number; updated_at: number; http_status: number | null;
+      ack_state: string | null; ack_updated_at: number | null; ack_due_at: number | null; recovery_attempts: number;
+    };
     const [occurrence, deliveries] = await this.db.batch<Delivery>([
       this.db.prepare("SELECT id FROM event_occurrences WHERE tenant_id=?1 AND id=?2").bind(this.tenantId,id),
-      this.db.prepare(`SELECT subscription_id,status,attempts,last_outcome,next_attempt_at,updated_at,http_status FROM mcp_event_deliveries
+      this.db.prepare(`SELECT subscription_id,status,attempts,last_outcome,next_attempt_at,updated_at,http_status,
+        ack_state,ack_updated_at,ack_due_at,recovery_attempts FROM mcp_event_deliveries
         WHERE tenant_id=?1 AND occurrence_id=?2 ORDER BY updated_at DESC,subscription_id LIMIT 101`).bind(this.tenantId,id),
     ]);
     if (!occurrence.results.length) return null;
     const items = deliveries.results.slice(0,100).map(row => ({
       subscriptionId: /^sub_[a-f0-9]{64}$/.test(row.subscription_id) ? row.subscription_id : null,
-      status: row.status as "pending" | "sending" | "accepted" | "failed", attempts: row.attempts,
+      status: row.status, attempts: row.attempts,
       lastOutcome: row.last_outcome === null || safeOutcomes.has(row.last_outcome) ? row.last_outcome : "unclassified",
       httpStatus: row.http_status, updatedAt: timestamp(row.updated_at),
       nextAttemptAt: row.status === "pending" ? timestamp(row.next_attempt_at) : null,
+      ...(row.ack_state === null ? {} : { processing: {
+        state:row.ack_state,recoveryAttempts:Math.min(row.recovery_attempts,4),
+        updatedAt:row.ack_updated_at === null ? null : timestamp(row.ack_updated_at),
+        nextRecoveryAt:row.ack_due_at === null ? null : timestamp(row.ack_due_at),
+      } }),
     }));
     return { occurrenceId: id, state: items.length ? "delivery_records_present" : "no_delivery_records",
       items, truncated: deliveries.results.length > 100 };

@@ -6,7 +6,7 @@ export const {
   maxDeliveryAttempts: maxAttempts, maxRecoveryAttempts, retryIntervalMs: retryInterval,
 } = subscriptionLimits;
 
-export function deliveryOutcome(outcome: WebhookOutcome, attempts: number) {
+export function deliveryOutcome(outcome: WebhookOutcome, attempts: number): { status: "accepted" | "pending" | "failed"; reason: string } {
   if (callbackAccepted(outcome)) return { status: "accepted", reason: "accepted" };
   const status = outcome.status;
   const transient = outcome.reason !== "forbidden_destination" &&

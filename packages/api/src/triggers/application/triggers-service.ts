@@ -128,6 +128,7 @@ export class TriggersService {
     const result = this.env.DB ? await recordD1MatchedEvent(this.env.DB, match)
       : await new EventMatchRepository(databaseFor(this.env), () => wakeMcpDeliveries(this.env), this.env)
         .match({ ...match, decision: "matched" });
+    if (this.env.DB && result.occurrence && !result.duplicate) await wakeMcpDeliveries(this.env).catch(()=>{});
     return { occurrenceId: result.occurrence?.id ?? null, duplicate: result.duplicate, ...(result.evaluationId ? {evaluationId:result.evaluationId} : {}) };
   }
 

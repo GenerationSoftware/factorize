@@ -1,3 +1,4 @@
+import { dispatchD1McpEvents } from "../src/subscriptions/application/d1-subscription-delivery";
 import { admitD1OAuth } from "../src/transport/mcp/d1-oauth-admission";
 import { inspectD1OAuthGrant } from "../src/access-control/storage/d1-oauth-installations";
 import { googleSignInCallback } from "../src/auth/api/auth-api";
@@ -51,13 +52,15 @@ const input = {
 async function seedEvent() {
   await db.batch([
     db.prepare("INSERT INTO tenants VALUES ('team')"),
+    db.prepare("INSERT INTO auth_users (id,email,email_verified) VALUES ('user','delivery@example.test',1)"),
+    db.prepare("INSERT INTO native_accounts (user_id,tenant_id,username,password_hash) VALUES ('user','team','delivery','unused')"),
     db.prepare("INSERT INTO event_definitions(tenant_id,id,name,current_revision) VALUES ('team','definition','test',1)"),
     db.prepare(`INSERT INTO event_definition_revisions VALUES ('team','definition',1,'{"type":"object"}')`),
     db.prepare("INSERT INTO triggers(tenant_id,id,event_definition_id,revision,enabled) VALUES ('team','trigger','definition',1,1)"),
     db.prepare(`INSERT INTO oauth_installations(tenant_id,user_id,id,client_id,active_grant_id,active_session_version,selected_scopes,active_scopes,revoked_at) VALUES
       ('team','user','installation','client','grant',0,'["triggers:read"]','["triggers:read"]',NULL),
       ('team','user','revoked','client','old',0,'["triggers:read"]','["triggers:read"]',1)`),
-    db.prepare(`INSERT INTO mcp_event_subscriptions VALUES
+    db.prepare(`INSERT INTO mcp_event_subscriptions(tenant_id,id,user_id,grant_id,client_id,definition_id,generation,status,expires_at,cooldown_until) VALUES
       ('team','subscription','user','installation','client','definition','generation','active',?1,NULL),
       ('team','revoked','user','revoked','client','definition','generation','active',?1,NULL)`).bind(Date.now() + 300_000),
   ]);
@@ -534,4 +537,73 @@ it("binds browser consent, token exchange and revocation to an active D1 OAuth i
   expect(revoked).toHaveBeenCalledWith("fixture-grant",userId);
   await expect(exchange("refresh_token")).rejects.toThrow();
   await expect(call("GET","/events",undefined,"",auth)).rejects.toMatchObject({ status:401 });
+});
+
+it("verifies and delivers D1 webhooks with ACK recovery, cooldown and exact replay", async () => {
+  const tenantId = crypto.randomUUID(), userId = crypto.randomUUID(), eventId = crypto.randomUUID(), triggerId = crypto.randomUUID();
+  const origin = "https://factorize.test", receiver = "https://receiver.example.com/events";
+  await db.batch([
+    db.prepare("INSERT INTO tenants(id) VALUES (?)").bind(tenantId),
+    db.prepare("INSERT INTO auth_users(id,email,email_verified) VALUES (?,'subscriber@example.test',1)").bind(userId),
+    db.prepare("INSERT INTO native_accounts(user_id,tenant_id,username,password_hash) VALUES (?,?,'subscriber','unused')").bind(userId,tenantId),
+    db.prepare("INSERT INTO event_definitions(tenant_id,id,name,current_revision) VALUES (?,?,'subscription-event',1)").bind(tenantId,eventId),
+    db.prepare(`INSERT INTO event_definition_revisions VALUES (?,?,1,'{"type":"object"}')`).bind(tenantId,eventId),
+    db.prepare("INSERT INTO triggers(tenant_id,id,event_definition_id,revision,enabled) VALUES (?,?,?,1,1)").bind(tenantId,triggerId,eventId),
+    db.prepare(`INSERT INTO oauth_installations(
+      tenant_id,user_id,id,client_id,active_grant_id,active_session_version,selected_scopes,active_scopes)
+      VALUES (?,?,'installation','client','grant',0,'["triggers:read"]','["triggers:read"]')`).bind(tenantId,userId),
+  ]);
+  const env = {
+    DB:db,APP_ORIGIN:origin,CREDENTIAL_ENCRYPTION_KEY:btoa("k".repeat(32)),
+    OAUTH_PROVIDER:{listUserGrants:async()=>({items:[{id:"grant",clientId:"client",scope:["triggers:read"],metadata:{tenantId}}]})},
+  } as unknown as Env;
+  const auth: OAuthProps = {tenantId,userId,sessionVersion:0,scopes:["triggers:read"],authMethod:"oauth",
+    oauthInstallationId:"installation",oauthGrantId:"grant",oauthClientId:"client"};
+  const subscriber = new ApiService(env,auth).subscriptions;
+  const owner = new ApiService(env,{tenantId,userId,sessionVersion:0,scopes:["triggers:read"],authMethod:"session"}).subscriptions;
+  const sent: { eventId:string; data:{occurrenceId:string} }[] = [];
+  let verified = 0;
+  const fetch = globalThis.fetch;
+  const webhook = vi.spyOn(globalThis,"fetch").mockImplementation(async (...args)=>{
+    if (args[0]!==receiver) return fetch(...args);
+    const payload = JSON.parse(String(args[1]?.body));
+    expect(new Headers(args[1]?.headers).get("webhook-signature")).toMatch(/^v1,/);
+    if (payload.type==="verification") {
+      verified++;
+      return Response.json({challenge:payload.challenge});
+    }
+    sent.push(payload);
+    return new Response(null,{status:204});
+  });
+  try {
+    const registration = { name:"factorize.occurrence" as const,arguments:{event_id:eventId},
+      delivery:{mode:"webhook" as const,url:receiver,secret:"whsec_"+btoa("s".repeat(32))} };
+    const { id } = await subscriber.mcpSubscribeEvent(registration);
+    expect((await subscriber.mcpSubscribeEvent(registration)).id).toBe(id);
+    expect(verified).toBe(1);
+    expect(await subscriber.setEventProcessing({subscription_id:id,enabled:true,ack_timeout_seconds:30}))
+      .toMatchObject({enabled:true,ackTimeoutSeconds:30});
+    const matched = await recordD1MatchedEvent(db,{tenantId,triggerId,triggerRevision:1,
+      sourceIdentity:"manual:test",deduplicationKey:"first",evidence:{}});
+    const occurrenceId = matched.occurrence!.id;
+    expect(await dispatchD1McpEvents(db,env)).toBe(1);
+    expect(sent).toMatchObject([{eventId:occurrenceId,data:{occurrenceId}}]);
+    expect(await subscriber.replayEventProcessing(id,[occurrenceId])).toMatchObject({queued:[occurrenceId]});
+    expect(await dispatchD1McpEvents(db,env)).toBe(1);
+    expect(sent[1].data.occurrenceId).toBe(occurrenceId);
+    expect(sent[1].eventId).not.toBe(occurrenceId);
+    const result = await subscriber.acknowledgeEventProcessing({subscription_id:id,event_ids:[occurrenceId],cooldown_seconds:30});
+    expect(result).toMatchObject({acknowledged:[occurrenceId],alreadyAcknowledged:[]});
+    expect(await subscriber.acknowledgeEventProcessing({subscription_id:id,event_ids:[occurrenceId],cooldown_seconds:300}))
+      .toMatchObject({acknowledged:[],alreadyAcknowledged:[occurrenceId],cooldownUntil:result.cooldownUntil});
+    expect(await owner.listSubscriptionOccurrences(id,10)).toMatchObject({
+      items:[{id:occurrenceId,delivery:"accepted",acknowledgment:"processed"}],
+    });
+    await subscriber.setEventProcessing({subscription_id:id,enabled:false});
+    expect(await subscriber.getEventProcessing(id)).toMatchObject({enabled:false,cooldownUntil:null});
+    await subscriber.mcpUnsubscribeEvent({ ...registration,delivery:{url:receiver} });
+    expect(await owner.getDashboardEventSubscription(id)).toMatchObject({status:"stopped"});
+  } finally {
+    webhook.mockRestore();
+  }
 });
