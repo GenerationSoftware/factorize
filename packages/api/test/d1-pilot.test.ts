@@ -1,3 +1,8 @@
+import { createHmac } from "node:crypto";
+import { Hono } from "hono";
+import type { BrowserRouter } from "../src/runtime/browser-router";
+import { providerConnections } from "../src/credentials/storage/d1-provider-connections";
+import { mountWebhookIngress } from "../src/triggers/api/webhook-ingress";
 import { DEVICE_GRANT, deviceAuthorization, deviceToken } from "../src/auth/transport/device-oauth";
 import { dispatchD1McpEvents } from "../src/subscriptions/application/d1-subscription-delivery";
 import { admitD1OAuth } from "../src/transport/mcp/d1-oauth-admission";
@@ -639,5 +644,87 @@ it("verifies and delivers D1 webhooks with ACK recovery, cooldown and exact repl
     expect(await owner.getDashboardEventSubscription(id)).toMatchObject({status:"stopped"});
   } finally {
     webhook.mockRestore();
+  }
+});
+
+it("routes verified Linear and ClickUp webhooks through D1 tenant credentials and trigger history", async () => {
+  const tenantId = crypto.randomUUID(), otherTenant = crypto.randomUUID(), userId = crypto.randomUUID();
+  const origin = "https://factorize.test", linearSecret = "fixture-linear-secret", clickupSecret = "fixture-clickup-secret";
+  const env = { DB:db, APP_ORIGIN:origin, CREDENTIAL_ENCRYPTION_KEY:btoa("k".repeat(32)),
+    LINEAR_WEBHOOK_SIGNING_SECRET:linearSecret, SESSION_SIGNING_SECRET:"provider-fixture-session" } as Env;
+  await db.batch([
+    db.prepare("INSERT INTO tenants(id) VALUES (?),(?)").bind(tenantId,otherTenant),
+    db.prepare("INSERT INTO auth_users(id,email,email_verified) VALUES (?,'provider@example.test',1)").bind(userId),
+    db.prepare("INSERT INTO native_accounts(user_id,tenant_id,username,password_hash) VALUES (?,?,'provider','unused')").bind(userId,tenantId),
+  ]);
+  const connections = providerConnections(env,tenantId), otherConnections = providerConnections(env,otherTenant);
+  expect(await connections.putLinear("fixture-org",{ organizationName:"Fixture",refreshToken:"first",accessToken:"initial" })).toBe(true);
+  expect(await otherConnections.putLinear("backup-org",{ organizationName:"Other" })).toBe(true);
+  expect(await otherConnections.putLinear("fixture-org",{ organizationName:"Collision" })).toBe(false);
+  expect(await otherConnections.get("linear")).toEqual({organizationName:"Other"});
+  await connections.rotateLinearTokens("first",{refreshToken:"second",accessToken:"rotated"});
+  await connections.rotateLinearTokens("first",{refreshToken:"stale"});
+  expect(await connections.get("linear")).toMatchObject({refreshToken:"second",accessToken:"rotated"});
+  expect(await db.prepare("SELECT encrypted_value FROM provider_connections WHERE tenant_id=?1").bind(tenantId)
+    .first("encrypted_value")).not.toContain("rotated");
+  await connections.put("clickup",{teamName:"ClickUp fixture",webhookId:"fixture-hook",webhookSecret:clickupSecret,accessToken:"fixture-token"});
+  const api = new ApiService(env,{ tenantId,userId,sessionVersion:0,authMethod:"session",
+    scopes:["triggers:read","triggers:write","integrations:read","integrations:write"] });
+  expect(await api.integrations.integrationStatus()).toMatchObject({linear:{organizationName:"Fixture"},clickup:{teamName:"ClickUp fixture"}});
+  const { id:eventId } = await api.events.createEvent({name:"provider-events"});
+  const linear = await api.triggers.createTrigger({name:"linear-trigger",eventId,sources:[{
+    kind:"webhook",enabled:true,config:{provider:"linear",projectId:"project",matchRules:[{type:"status",targetId:"ready"}]},
+  }]});
+  await api.triggers.createTrigger({name:"clickup-trigger",eventId,sources:[{
+    kind:"webhook",enabled:true,config:{provider:"clickup",listId:"list",matchRules:[{type:"status",targetId:"ready"}]},
+  }]});
+  const app: BrowserRouter = new Hono();
+  mountWebhookIngress(app);
+  const post = (path:string,body:object,headers:Record<string,string>,key:string,signature:string) => {
+    const raw = JSON.stringify(body);
+    return app.fetch(new Request(origin+path,{method:"POST",body:raw,headers:{
+      ...headers,[signature]:createHmac("sha256",key).update(raw).digest("hex"),
+    }}),env);
+  };
+  const linearEvent = {organizationId:"fixture-org",webhookTimestamp:Date.now(),type:"Issue",action:"create",
+    data:{id:"issue",project:{id:"project"},state:{id:"ready"}}};
+  const sendLinear = (key:string) => post("/webhooks/linear",linearEvent,{"linear-delivery":"delivery"},key,"linear-signature");
+  expect((await sendLinear("wrong")).status).toBe(401);
+  expect((await sendLinear(linearSecret)).status).toBe(200);
+  expect((await sendLinear(linearSecret)).status).toBe(200);
+  expect(await api.triggers.listTriggerEvents(linear.id,10)).toHaveLength(2);
+
+  const fetch = globalThis.fetch;
+  const upstream = vi.spyOn(globalThis,"fetch").mockImplementation(async (...args)=>{
+    if (args[0]==="https://api.clickup.com/api/v2/task/task") return Response.json({id:"task",list:{id:"list"},status:{status:"ready"}});
+    return fetch(...args);
+  });
+  try {
+    const clickupEvent = {event:"taskCreated",webhook_id:"fixture-hook",task_id:"task"};
+    expect((await post("/webhooks/clickup/"+tenantId,clickupEvent,{},clickupSecret,"X-Signature")).status).toBe(200);
+    const summaries = await api.events.listEventOccurrenceSummaries(eventId,10);
+    expect(summaries.items.map(item=>item.source).sort()).toEqual(["linear","unknown"]);
+    expect(await api.triggers.getWebhookDelivery("linear:delivery")).toMatchObject({
+      provider:"linear",timeline:[{outcome:"accepted"},{outcome:"duplicate"}],
+    });
+    const target = {kind:"linear",id:"linear"};
+    const stale = await api.integrations.previewIntegrationRemoval(target);
+    await api.triggers.createTrigger({name:"another-linear",eventId,sources:[{
+      kind:"webhook",enabled:true,config:{provider:"linear",projectId:"project",matchRules:[{type:"status",targetId:"ready"}]},
+    }]});
+    await expect(api.integrations.confirmIntegrationRemoval({...target,fingerprint:stale.fingerprint,confirmImpact:true}))
+      .rejects.toMatchObject({status:409});
+    const removal = await api.integrations.previewIntegrationRemoval(target);
+    expect(removal).toMatchObject({needsConfirmation:true});
+    expect(removal.sources).toHaveLength(2);
+    await expect(api.integrations.confirmIntegrationRemoval({...target,fingerprint:removal.fingerprint,confirmImpact:false}))
+      .rejects.toMatchObject({status:409});
+    expect(await api.integrations.confirmIntegrationRemoval({...target,fingerprint:removal.fingerprint,confirmImpact:true}))
+      .toEqual({deleted:true});
+    expect(await connections.get("linear")).toBeNull();
+    expect(await api.triggers.getTrigger(linear.id)).toMatchObject({sources:[{kind:"manual"}]});
+    expect(await connections.get("clickup")).toMatchObject({teamName:"ClickUp fixture"});
+  } finally {
+    upstream.mockRestore();
   }
 });

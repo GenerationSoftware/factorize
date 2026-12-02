@@ -196,10 +196,4 @@ export const triggerRoutes = [
     },
     (service, { params }) => service.triggers.getWebhookDelivery(params.deliveryId),
   ),
-].map((operation): RouteContract => ({
-  ...operation,
-  d1Ready: ![
-    "/api/v1/triggers/{triggerId}/events",
-    "/api/v1/webhooks/deliveries", "/api/v1/webhooks/deliveries/{deliveryId}",
-  ].includes(operation.path),
-}));
+].map((operation): RouteContract => ({ ...operation,d1Ready:true }));

@@ -1,3 +1,5 @@
+import { D1OperationsRepository } from "../storage/d1-operations-repository";
+import { providerConnections } from "../../credentials/storage/d1-provider-connections";
 import { D1EventDefinitions } from "../../events/storage/d1-event-definition-repository";
 import { recordD1MatchedEvent } from "../../events/storage/d1-event-match";
 import { D1TriggerRepository } from "../storage/d1-trigger-repository";
@@ -63,6 +65,11 @@ export class TriggersService {
     });
   }
 
+  private operations() {
+    return this.env.DB ? new D1OperationsRepository(this.env.DB,this.auth.tenantId)
+      : new OperationsRepository(databaseFor(this.env),this.auth.tenantId);
+  }
+
   private async presentTrigger(trigger: Trigger) {
     return publicValue(triggerResponse, { ...trigger, eventId: trigger.eventId ?? null, sources: trigger.sources.map(source => ({ ...source, enabled: source.kind === "webhook" && source.config.provider === "cloudflareTail" ? false : source.enabled, config: source.kind === "webhook" ? { ...source.config, ...(source.config.signingSecret || source.config.secret ? { secretConfigured: true } : {}) } : source.config })) });
   }
@@ -77,11 +84,11 @@ export class TriggersService {
 
   async getTrigger(triggerId: string) { await this.authorize("triggers:read"); const trigger = await this.triggers().getTrigger(triggerId); if (!trigger) throw new ServiceError(404, "not_found", "Trigger not found"); return this.presentTrigger(trigger); }
 
-  async listTriggerEvents(triggerId: string, limit = 50) { await this.authorize("triggers:read"); return new OperationsRepository(databaseFor(this.env), this.auth.tenantId).triggerEvents(triggerId, limit); }
+  async listTriggerEvents(triggerId: string, limit = 50) { await this.authorize("triggers:read"); return this.operations().triggerEvents(triggerId, limit); }
 
-  async listWebhookDeliveries(query: URLSearchParams) { await this.authorize("triggers:read"); return new OperationsRepository(databaseFor(this.env), this.auth.tenantId).deliveries(query); }
+  async listWebhookDeliveries(query: URLSearchParams) { await this.authorize("triggers:read"); return this.operations().deliveries(query); }
 
-  async getWebhookDelivery(deliveryId: string) { await this.authorize("triggers:read"); const value = await new OperationsRepository(databaseFor(this.env), this.auth.tenantId).delivery(deliveryId); if (!value) throw new ServiceError(404,"not_found","Webhook delivery not found"); return value; }
+  async getWebhookDelivery(deliveryId: string) { await this.authorize("triggers:read"); const value = await this.operations().delivery(deliveryId); if (!value) throw new ServiceError(404,"not_found","Webhook delivery not found"); return value; }
 
   async testTriggerConditions(input: unknown) { await this.authorize("triggers:write"); const parsed = triggerConditionsTestSchema.parse(input); return evaluateWebhookConditions(parsed.conditions, parsed.webhook); }
 
@@ -132,7 +139,7 @@ export class TriggersService {
     return { occurrenceId: result.occurrence?.id ?? null, duplicate: result.duplicate, ...(result.evaluationId ? {evaluationId:result.evaluationId} : {}) };
   }
 
-  async listTriggerEventAvailability() { await this.authorize("triggers:read"); if (this.env.DB) return installedEventAvailability(false, false, []); const [kinds, installations] = await Promise.all([this.connections().kinds(), new GitHubRepository(databaseFor(this.env),this.auth.tenantId).installations()]), states=installations.map((x:any)=>x.state); return installedEventAvailability(kinds.includes("linear"),kinds.includes("clickup"),states); }
+  async listTriggerEventAvailability() { await this.authorize("triggers:read"); if (this.env.DB) { const kinds = await providerConnections(this.env,this.auth.tenantId).kinds(); return installedEventAvailability(kinds.includes("linear"),kinds.includes("clickup"),[]); } const [kinds, installations] = await Promise.all([this.connections().kinds(), new GitHubRepository(databaseFor(this.env),this.auth.tenantId).installations()]), states=installations.map((x:any)=>x.state); return installedEventAvailability(kinds.includes("linear"),kinds.includes("clickup"),states); }
 
   async previewSchedule(input: unknown) {
     await this.authorize("triggers:read");

@@ -9,6 +9,10 @@ type StoredTrigger = {
   created_at: number; updated_at: number; input_mapping: string | null; sources: string;
 };
 
+const validProviders = (parameter: string) => `NOT EXISTS(SELECT 1 FROM json_each(${parameter}) source
+  WHERE source.value->>'kind'='webhook' AND NOT EXISTS (
+    SELECT 1 FROM provider_connections c WHERE c.tenant_id=?1 AND c.kind=source.value->>'$.config.provider'))`;
+
 export class D1TriggerRepository implements TriggerRepository {
   constructor(private db: D1Database, private tenantId: string,
     private encrypt: (value: string) => Promise<string>, private decrypt: (value: string) => Promise<string>) {}
@@ -27,13 +31,17 @@ export class D1TriggerRepository implements TriggerRepository {
   }
 
   private async serializeSources(sources: TriggerSource[]) {
-    if (sources.some(source => source.kind === "webhook")) {
+    if (sources.some(source => source.kind === "webhook" && !["linear","clickup"].includes(String(source.config.provider)))) {
       throw new ServiceError(503, "unavailable", "Webhook sources are temporarily unavailable.");
     }
     if (new Set(sources.map(source => source.slug)).size !== sources.length) {
       throw new ServiceError(400, "invalid_request", "Trigger source names must be unique.");
     }
     const now = new Date();
+    const providers = [...new Set(sources.filter(source=>source.kind==="webhook").map(source=>String(source.config.provider)))];
+    const { results } = await this.db.prepare("SELECT kind FROM provider_connections WHERE tenant_id=?1 AND kind IN (SELECT value FROM json_each(?2))")
+      .bind(this.tenantId,JSON.stringify(providers)).all<{kind:string}>();
+    if (results.length!==providers.length) throw new ServiceError(409,"conflict","Connect the webhook provider before saving.");
     return JSON.stringify(await Promise.all(sources.map(async ({ template, ...source }) => {
       const nextRunAt = source.kind === "schedule" && source.enabled
         ? nextOccurrence(validateScheduleConfig(source.config), now).getTime() : undefined;
@@ -55,7 +63,7 @@ export class D1TriggerRepository implements TriggerRepository {
     const sources = await this.serializeSources(trigger.sources);
     const row = await this.db.prepare(`INSERT INTO triggers
       (tenant_id,id,event_definition_id,name,description,revision,enabled,created_at,updated_at,input_mapping,sources)
-      SELECT ?1,?2,?3,?4,?5,1,?6,?7,?7,?8,?9 FROM event_definitions WHERE (tenant_id,id)=(?1,?3)
+      SELECT ?1,?2,?3,?4,?5,1,?6,?7,?7,?8,?9 FROM event_definitions WHERE (tenant_id,id)=(?1,?3) AND ${validProviders("?9")}
       ON CONFLICT(tenant_id,name) DO NOTHING RETURNING *`)
       .bind(this.tenantId,trigger.id,trigger.eventId,trigger.name,trigger.description,Number(trigger.enabled),Date.parse(trigger.createdAt),
         trigger.inputMapping ? JSON.stringify(trigger.inputMapping) : null,sources).first<StoredTrigger>();
@@ -72,7 +80,7 @@ export class D1TriggerRepository implements TriggerRepository {
     const row = await this.db.prepare(`UPDATE triggers SET event_definition_id=?3,name=?4,description=?5,
       revision=revision+1,updated_at=max(updated_at+1,?6),input_mapping=?7,sources=?8
       WHERE tenant_id=?1 AND id=?2 AND (?9 IS NULL OR updated_at=?9)
-        AND EXISTS (SELECT 1 FROM event_definitions WHERE tenant_id=?1 AND id=?3)
+        AND EXISTS (SELECT 1 FROM event_definitions WHERE tenant_id=?1 AND id=?3) AND ${validProviders("?8")}
       RETURNING *`).bind(this.tenantId,trigger.id,trigger.eventId,trigger.name,trigger.description,Date.parse(trigger.updatedAt),
         trigger.inputMapping ? JSON.stringify(trigger.inputMapping) : null,sources,expectedUpdatedAt ? Date.parse(expectedUpdatedAt) : null)
       .first<StoredTrigger>().catch(error => {
