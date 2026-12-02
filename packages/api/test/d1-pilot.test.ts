@@ -2,6 +2,10 @@ import { fileURLToPath } from "node:url";
 import { readD1Migrations } from "@cloudflare/vitest-pool-workers/config";
 import { Miniflare } from "miniflare";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { authenticateAccessToken } from "../src/access-control/application/access-tokens";
+import type { OAuthProps } from "../src/types";
+import { processD1Schedules } from "../src/triggers/application/d1-automation-scheduler";
+import { ApiService } from "../src/api-service";
 import { dispatchRest } from "../src/transport/rest/dispatch";
 import type { Env } from "../src/types";
 import { consumeD1VerificationToken } from "../src/auth/storage/d1-email-verification";
@@ -40,9 +44,9 @@ const input = {
 async function seedEvent() {
   await db.batch([
     db.prepare("INSERT INTO tenants VALUES ('team')"),
-    db.prepare("INSERT INTO event_definitions VALUES ('team','definition','test',1)"),
+    db.prepare("INSERT INTO event_definitions(tenant_id,id,name,current_revision) VALUES ('team','definition','test',1)"),
     db.prepare(`INSERT INTO event_definition_revisions VALUES ('team','definition',1,'{"type":"object"}')`),
-    db.prepare("INSERT INTO triggers VALUES ('team','trigger','definition',1,1)"),
+    db.prepare("INSERT INTO triggers(tenant_id,id,event_definition_id,revision,enabled) VALUES ('team','trigger','definition',1,1)"),
     db.prepare(`INSERT INTO oauth_installations VALUES
       ('team','user','installation','client','grant',0,'["triggers:read"]','["triggers:read"]',NULL),
       ('team','user','revoked','client','old',0,'["triggers:read"]','["triggers:read"]',1)`),
@@ -190,4 +194,84 @@ it("creates, verifies, signs in, resets and signs out a D1 account through REST"
   } finally {
     mail.mockRestore();
   }
+});
+
+it("authorizes D1 workspace routes and records manual trigger occurrences", async () => {
+  const tenantId = crypto.randomUUID(), userId = crypto.randomUUID();
+  await db.batch([
+    db.prepare("INSERT INTO tenants VALUES (?1)").bind(tenantId),
+    db.prepare("INSERT INTO auth_users(id,email,email_verified) VALUES (?1,'owner@example.test',1)").bind(userId),
+    db.prepare("INSERT INTO native_accounts(user_id,tenant_id,username,password_hash) VALUES (?1,?2,'owner','unused')")
+      .bind(userId,tenantId),
+  ]);
+  const origin = "https://factorize.test";
+  const env = { DB: db, APP_ORIGIN: origin } as Env;
+  const owner = { authMethod: "session" as const, scopes: ["triggers:read","triggers:write"], tenantId, userId, sessionVersion: 0 };
+  const call = (method: string, path: string, body?: object, auth: OAuthProps = owner) => {
+    const url = new URL("/api/v1" + path, origin);
+    const request = new Request(url, { method, headers: { Origin: origin, "Content-Type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return dispatchRest(request, url, env, auth, principal => new ApiService(env, principal));
+  };
+
+  const created = await call("POST", "/events", { name: "build-finished", description: "Build finished" });
+  expect(created.status).toBe(201);
+  const definition = await created.json() as { id: string; revision: number };
+  await expect(call("GET","/events/" + definition.id, undefined, { ...owner, sessionVersion: 1 }))
+    .rejects.toMatchObject({ status: 401 });
+  await expect(call("GET","/events/" + definition.id, undefined, { ...owner, tenantId: crypto.randomUUID() }))
+    .rejects.toMatchObject({ status: 401 });
+
+  const updates = await Promise.allSettled(["changed-once","changed-twice"].map(name =>
+    call("PUT","/events/" + definition.id, { name, expectedRevision: definition.revision })));
+  expect(updates.filter(result => result.status === "fulfilled")).toHaveLength(1);
+  expect(updates.find(result => result.status === "rejected")).toMatchObject({ reason: { code: "stale_event" } });
+
+  const createKey = await call("POST", "/access-tokens", { name: "events-read", scopes: ["triggers:read"], expiryDays: 7 });
+  expect(createKey.status).toBe(201);
+  const key = await createKey.json() as { id: string; token: string };
+  const keyRequest = new Request(origin, { headers: { Authorization: "Bearer " + key.token } });
+  const caller = await authenticateAccessToken(keyRequest, env);
+  expect(caller?.authMethod).toBe("access_token");
+  expect((await call("GET", "/events", undefined, caller!)).status).toBe(200);
+  await expect(call("POST", "/events", { name: "write-denied" }, caller!)).rejects.toMatchObject({ code: "insufficient_scope" });
+  expect((await call("DELETE", "/access-tokens/" + key.id)).status).toBe(200);
+  expect(await authenticateAccessToken(keyRequest, env)).toBeNull();
+  await expect(call("GET", "/events", undefined, caller!)).rejects.toMatchObject({ status: 401 });
+
+  const createTrigger = await call("POST", "/triggers", { name: "manual-build", eventId: definition.id,
+    sources: [{ kind: "schedule", config: { cron: "* * * * *", timezone: "UTC" } }],
+  });
+  expect(createTrigger.status).toBe(201);
+  const trigger = await createTrigger.json() as { id: string; updatedAt: string };
+  await expect(call("PUT","/triggers/" + trigger.id, {
+    name: "stale-edit", eventId: definition.id, expectedUpdatedAt: new Date(0).toISOString(),
+  })).rejects.toMatchObject({ code: "stale_trigger" });
+  const fire = { data: { result: "ok" }, idempotencyKey: "build-1" };
+  const attempts = await Promise.all([call("POST", "/triggers/" + trigger.id + "/fire", fire), call("POST", "/triggers/" + trigger.id + "/fire", fire)]);
+  const receipts = await Promise.all(attempts.map(response => response.json())) as { occurrenceId: string; duplicate: boolean }[];
+  expect(receipts.filter(receipt => !receipt.duplicate)).toHaveLength(1);
+  expect(receipts[0].occurrenceId).toBe(receipts[1].occurrenceId);
+
+  expect(await (await call("GET","/events/" + definition.id + "/occurrence-summaries")).json()).toMatchObject({
+    items: [{ id: receipts[0].occurrenceId, source: "manual" }],
+  });
+  expect(await (await call("GET","/events/" + definition.id + "/occurrences")).json()).toMatchObject({
+    items: [{ id: receipts[0].occurrenceId, payload: fire.data, revision: 2 }],
+  });
+  expect(await (await call("GET", "/events")).json()).toMatchObject([{ triggerCount: 1, occurrenceCount: 1 }]);
+  const due = await db.prepare("SELECT next_run_at FROM trigger_schedules WHERE trigger_id=?1")
+    .bind(trigger.id).first<number>("next_run_at");
+  expect(due).not.toBeNull();
+  const scheduledAt = new Date(due!);
+  await Promise.all([processD1Schedules(db, scheduledAt), processD1Schedules(db, scheduledAt)]);
+  expect(await (await call("GET","/events/" + definition.id + "/occurrence-summaries")).json()).toMatchObject({
+    items: [{ source: "schedule", occurredAt: scheduledAt.toISOString() }, { source: "manual" }],
+  });
+  expect(await db.prepare("SELECT next_run_at FROM trigger_schedules WHERE trigger_id=?1")
+    .bind(trigger.id).first("next_run_at")).toBe(due! + 60_000);
+  expect((await call("DELETE", "/events/" + definition.id)).status).toBe(200);
+  expect(await (await call("GET", "/triggers")).json()).toEqual([]);
+  expect(await db.prepare("SELECT count(*) AS n FROM trigger_schedules").first("n")).toBe(0);
 });

@@ -9,6 +9,7 @@ export interface RouteContract {
   scope: string | string[];
   ownerSession: boolean;
   authOperation?: AuthAction;
+  d1Ready?: boolean;
   body?: z.ZodType;
   rawBody?:boolean;
   maxBodyBytes?: number;
@@ -29,7 +30,7 @@ export function route(
   documentation: RouteContract["documentation"],
   execute: RouteContract["execute"],
   options: Partial<
-    Pick<RouteContract, "body" | "rawBody" | "maxBodyBytes" | "query" | "ownerSession" | "parameters" | "authOperation" | "scope">
+    Pick<RouteContract, "body" | "rawBody" | "maxBodyBytes" | "query" | "ownerSession" | "d1Ready" | "parameters" | "authOperation" | "scope">
   > = {},
 ): RouteContract {
   const keys = [...path.matchAll(/\{([^}]+)\}/g)].map((match) => match[1]);

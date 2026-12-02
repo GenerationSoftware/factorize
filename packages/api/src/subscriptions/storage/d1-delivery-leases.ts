@@ -14,7 +14,7 @@ type DeliveryClaim = {
 
 export async function claimD1Delivery(db: D1Database, now = Date.now()) {
   return db.prepare(`UPDATE mcp_event_deliveries
-    SET status='sending', claim_id=?3, next_attempt_at=?2, attempts=min(attempts+1, ?4)
+    SET status='sending', claim_id=?3, next_attempt_at=?2, attempts=min(attempts+1, ?4), updated_at=?1
     WHERE (tenant_id,subscription_id,occurrence_id) = (
       SELECT d.tenant_id,d.subscription_id,d.occurrence_id
       FROM mcp_event_deliveries d JOIN active_mcp_event_subscriptions s
@@ -43,12 +43,13 @@ export async function finishD1Delivery(db: D1Database, claim: DeliveryClaim, out
   status: "pending" | "accepted" | "failed";
   reason: string;
   nextAttemptAt: number;
+  httpStatus?: number;
 }, now = Date.now()) {
-  const result = await db.prepare(`UPDATE mcp_event_deliveries SET claim_id=NULL,status=?6,last_outcome=?7,next_attempt_at=?8
+  const result = await db.prepare(`UPDATE mcp_event_deliveries SET claim_id=NULL,status=?6,last_outcome=?7,next_attempt_at=?8,updated_at=?9,http_status=?10
     WHERE (tenant_id,subscription_id,occurrence_id,generation,claim_id)=(?1,?2,?3,?4,?5)
       AND status='sending' AND next_attempt_at>?9
       AND EXISTS (SELECT 1 FROM mcp_event_subscriptions WHERE (tenant_id,id,generation)=(?1,?2,?4))`)
-    .bind(...claimKey(claim), outcome.status, outcome.reason, outcome.nextAttemptAt, now).run();
+    .bind(...claimKey(claim), outcome.status, outcome.reason, outcome.nextAttemptAt, now, outcome.httpStatus ?? null).run();
   return result.meta.changes === 1;
 }
 

@@ -70,9 +70,6 @@ const backend = { async fetch(request: Request, env: Env, ctx: ExecutionContext)
     // verified-email and session-version lookup once for this API request.
     const session = await readBrowserSession(request, env);
     if (!session) return Response.json({ error: { code: "invalid_token", message: "Unauthorized" } }, { status: 401 });
-    if (env.DB) return Response.json({ error: { code: "unavailable", message: "Workspace operations are temporarily unavailable during the database migration." } }, {
-      status: 503, headers: { "Cache-Control": "no-store" },
-    });
     return protectedApiFetch(request, apiEnv, { tenantId: session.tenantId, userId: session.userId, sessionVersion: session.sessionVersion, scopes, authMethod: "session" }, ctx);
   }
   if ((url.pathname === "/mcp" || url.pathname.startsWith("/api/v1")) && request.headers.get("Authorization")?.startsWith("Bearer fzt_")) {

@@ -27,4 +27,4 @@ export const eventRoutes = [
     responses: { "200": { description: "Evaluations", content: { "application/json": { schema: jsonSchema(z.array(enrichmentRun),"output") } } } },
   }, (service,{params})=>service.events.listEnrichmentRuns(params.eventId), { parameters:z.object({eventId:z.uuid()}) }),
   route("GET", "/api/v1/events/{eventId}/occurrences", "triggers:read", { summary: "List durable Event occurrences", responses: { "200": { description: "Occurrences", content: { "application/json": { schema: jsonSchema(eventOccurrencePage, "output") } } } } }, (service, { params, query }) => service.events.listEventOccurrences(params.eventId, query.limit, query.cursor), { parameters: z.object({ eventId: z.uuid() }), query: eventOccurrenceQuery }),
-] satisfies RouteContract[];
+].map((operation): RouteContract => ({ ...operation, d1Ready: true }));

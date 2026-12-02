@@ -16,6 +16,9 @@ import { mcpMissingScopes } from "./mcp-oauth-scopes";
 
 export async function dispatchMcp(request: Request, env: Env, auth: OAuthProps | null, ctx: ExecutionContext, oauthPolicy: Awaited<ReturnType<typeof oauthResourceAuthorization>>["policy"]): Promise<Response> {
   if (!auth) return mcpOAuthChallenge(env);
+  if (env.DB && auth.authMethod !== "access_token") {
+    throw new ServiceError(503, "unavailable", "This MCP credential is temporarily unavailable during the database migration.");
+  }
   const mcpService = new ApiService(env, auth);
   mcpSignals.set(mcpService,request.signal);
   if (request.method === "POST") {

@@ -22,6 +22,7 @@ export async function runScheduledMaintenance(env: Env) {
         env.DB.prepare("DELETE FROM auth_verification_tokens WHERE expires_at<=?1").bind(now),
         env.DB.prepare("DELETE FROM auth_password_reset_tokens WHERE expires_at<=?1").bind(now),
       ]);
+      if (env.SCHEDULER) await env.SCHEDULER.get(env.SCHEDULER.idFromName("global")).fetch("https://scheduler/wake", { method: "POST" });
       return;
     }
     // Ensure the alarm sweep starts even if a producer's immediate wake was missed.

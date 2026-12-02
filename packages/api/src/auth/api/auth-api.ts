@@ -345,7 +345,7 @@ async function executeD1Auth(db: D1Database, action: AuthAction, request: Reques
       }
       if (action === "session") return authJson(sessionResponse.parse({
         authenticated: true, user: { id: row.user_id, email: row.email },
-        team: { id: row.tenant_id, name: null, role: "owner" }, capabilities: [],
+        team: { id: row.tenant_id, name: null, role: "owner" }, capabilities: ["triggers:read", "triggers:write"],
         hasPassword: true, googleManagedRecovery: false, expiresAt: new Date(session.exp * 1000).toISOString(),
       }));
       if (action === "password") {

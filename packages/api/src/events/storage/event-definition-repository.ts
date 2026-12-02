@@ -91,7 +91,7 @@ export class EventDefinitionRepository {
   async occurrence(id: string) {
     const row = (await this.database.pool.query<RecordedOccurrence>(
       `SELECT ${recordedFields} FROM app.event_occurrences WHERE tenant_id=$1 AND id=$2`, [this.tenantId, id],
-    )).rows[0];
+    )).rows.at(0);
     return row && presentRecorded(row);
   }
 

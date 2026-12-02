@@ -1,3 +1,4 @@
+import { D1NativeAccounts } from "./auth/storage/d1-native-accounts";
 import { PortableGrants } from "./portable/application/grants";
 import { SshService } from "./ssh/application/ssh-service";
 import { HetznerClientKeyService } from "./integrations/application/hetzner-client-key";
@@ -21,7 +22,7 @@ import type { Env, OAuthProps } from "./types";
 
 import { databaseFor } from "./postgres/database";
 import { IdentityRepository } from "./auth/storage/identity-repository";
-import { AccessTokenRepository } from "./access-control/storage/access-token-repository";
+import { accessTokensFor } from "./access-control/application/access-tokens";
 
 import { AGENT_SCOPES, normalizeScopes } from "./access-control/domain/scopes";
 
@@ -64,6 +65,7 @@ export class ApiService {
   get proxy() {
     return new ProxyService(this.env, this.auth, scope => this.authorize(scope), scope => this.authorizeOwnerSession(scope));
   }
+  get usesD1() { return !!this.env.DB; }
   authorizationDuration = 0;
   constructor(private env: Env, private auth: OAuthProps, private ctx?: ExecutionContext) {}
 
@@ -102,9 +104,18 @@ export class ApiService {
     }
     const started = performance.now();
     try {
+      if (this.env.DB && (this.auth.authMethod === "session" || this.auth.authMethod === "access_token")) {
+        const account = await new D1NativeAccounts(this.env.DB, this.env).identity(this.auth.userId);
+        const tokenActive = this.auth.authMethod === "session" || !!this.auth.accessTokenId &&
+          await accessTokensFor(this.env, this.auth.tenantId).active(this.auth.accessTokenId);
+        if (!tokenActive || !account || account.tenant_id !== this.auth.tenantId || account.session_version !== this.auth.sessionVersion) {
+          throw new ServiceError(401, "invalid_token", "The request is not authorized.");
+        }
+        return;
+      }
       const database = databaseFor(this.env);
       const member = await new IdentityRepository(database, this.auth.tenantId).member(this.auth.userId);
-      const tokenActive = !this.auth.accessTokenId || await new AccessTokenRepository(database, this.auth.tenantId).active(this.auth.accessTokenId);
+      const tokenActive = !this.auth.accessTokenId || await accessTokensFor(this.env, this.auth.tenantId).active(this.auth.accessTokenId);
       if (member?.role !== "owner" || member.sessionVersion !== this.auth.sessionVersion || !tokenActive) throw new ServiceError(401, "invalid_token", "The request is not authorized.");
     } finally { this.authorizationDuration += performance.now() - started; }
   }

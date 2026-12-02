@@ -108,4 +108,7 @@ export const accessRoutes = [
     summary: "Get the current team",
     responses: { "200": { description: "Team", content: { "application/json": { schema: jsonSchema(teamResponse, "output") } } } },
   }, service => service.access.getTeam()),
-] satisfies RouteContract[];
+].map((operation): RouteContract => ({
+  ...operation,
+  d1Ready: operation.path === "/api/v1/access-tokens" || operation.path === "/api/v1/access-tokens/{tokenId}",
+}));
