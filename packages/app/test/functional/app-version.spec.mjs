@@ -1,8 +1,11 @@
+import { readFile } from "node:fs/promises";
 import { test, expect } from "./fixtures.mjs";
 
 test("reloads the current deep link only after confirming a different app build", async ({ page, origin }) => {
   const url = origin + "/auth/login?source=release-check&expired=false#signin";
   const nextVersion = "a".repeat(64);
+  const shell = await readFile(new URL("../../dist/index.html", import.meta.url), "utf8");
+  const nextShell = shell.replace(/(name="factorize-build" content=")[a-f0-9]{64}/, `$1${nextVersion}`);
   const build = page.locator('meta[name="factorize-build"]');
   let shellStatus = 503;
   let newerBuild = false;
@@ -14,11 +17,7 @@ test("reloads the current deep link only after confirming a different app build"
     if (request.isNavigationRequest()) navigations++;
     if (request.isNavigationRequest() || request.url() === origin + "/") {
       if (!request.isNavigationRequest() && shellStatus !== 200) return route.fulfill({ status: shellStatus });
-      if (newerBuild) {
-        const response = await route.fetch();
-        const body = (await response.text()).replace(/(name="factorize-build" content=")[a-f0-9]{64}/, `$1${nextVersion}`);
-        return route.fulfill({ response, body });
-      }
+      if (newerBuild) return route.fulfill({ contentType: "text/html", body: nextShell });
     }
     return route.fallback();
   });
