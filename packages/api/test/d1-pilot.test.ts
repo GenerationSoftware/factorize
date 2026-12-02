@@ -1,3 +1,5 @@
+import { googleSignInCallback } from "../src/auth/api/auth-api";
+import { hashPassword } from "../src/auth/application/auth";
 import { totpAt } from "../src/auth/application/totp-crypto";
 import { fileURLToPath } from "node:url";
 import { readD1Migrations } from "@cloudflare/vitest-pool-workers/config";
@@ -326,4 +328,127 @@ it("authorizes D1 workspace routes and records manual trigger occurrences", asyn
   expect((await call("DELETE", "/events/" + definition.id)).status).toBe(200);
   expect(await (await call("GET", "/triggers")).json()).toEqual([]);
   expect(await db.prepare("SELECT count(*) AS n FROM trigger_schedules").first("n")).toBe(0);
+});
+
+it("binds Google signup, linking, factor enrollment and password recovery to a verified browser", async () => {
+  const origin = "https://factorize.test";
+  const env = {
+    DB: db, APP_ORIGIN: origin, SESSION_SIGNING_SECRET: "test-google-session-secret",
+    GOOGLE_SIGN_IN_CLIENT_ID: "fixture-google-client", GOOGLE_SIGN_IN_CLIENT_SECRET: "fixture-google-secret",
+    GOOGLE_SIGN_IN_START_LIMIT: { limit: async () => ({ success: true }) } as RateLimit,
+    POSTMARK_SERVER_TOKEN: "test-postmark-token", POSTMARK_FROM_EMAIL: "auth@example.test",
+    POSTMARK_MESSAGE_STREAM: "outbound", TOTP_ENCRYPTION_KEY: btoa("t".repeat(32)),
+  } as Env;
+  const pair = await crypto.subtle.generateKey({
+    name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1,0,1]), hash: "SHA-256",
+  },true,["sign","verify"]);
+  const publicKey = await crypto.subtle.exportKey("jwk",pair.publicKey);
+  const fetch = globalThis.fetch;
+  const mail: URL[] = [];
+  let signedToken = "", pkce = "", issuedAt = Math.floor(Date.now()/1000)-20;
+  const upstream = vi.spyOn(globalThis,"fetch").mockImplementation(async (...args) => {
+    const [url,options] = args;
+    if (url === "https://oauth2.googleapis.com/token") {
+      const verifier = (options!.body as URLSearchParams).get("code_verifier")!;
+      expect(Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))).toString("base64url")).toBe(pkce);
+      return Response.json({id_token:signedToken});
+    }
+    if (url === "https://www.googleapis.com/oauth2/v3/certs") return Response.json({keys:[{...publicKey,kid:"fixture",alg:"RS256"}]});
+    if (url === "https://api.postmarkapp.com/email") {
+      const payload = JSON.parse(String(options?.body));
+      mail.push(new URL(payload.TextBody.split(/\s+/).find((part: string) => part.startsWith("https://"))));
+      return Response.json({ ErrorCode:0 });
+    }
+    return fetch(...args);
+  });
+  const api = (method: string, path: string, body?: object, cookie = "") => {
+    const url = new URL("/api/v1/" + path,origin);
+    const request = new Request(url,{
+      method,headers:{ Cookie:cookie, Origin:origin, "Content-Type":"application/json" },
+      ...(body === undefined ? {} : { body:JSON.stringify(body) }),
+    });
+    return dispatchRest(request,url,env,null,()=>{ throw new Error("Expected account dispatcher"); });
+  };
+  const cookie = (response: Response, name: string) => response.headers.getSetCookie()
+    .find(value => value.startsWith(name + "="))?.split(";")[0] ?? "";
+  const session = (response: Response) => cookie(response,"factorize_session");
+  async function google(subject: string, email: string, action = "google/start", current = "") {
+    const started = await api("POST","auth/"+action,action==="google/start" ? { returnTo:"/settings/profile" } : undefined,current);
+    expect(started.status).toBe(200);
+    const browser = cookie(started,"__Host-factorize_google_attempt");
+    const { authorizationUrl } = await started.json() as { authorizationUrl:string };
+    const authorization = new URL(authorizationUrl);
+    pkce = authorization.searchParams.get("code_challenge")!;
+    const encoded = [{alg:"RS256",kid:"fixture"},{
+      iss:"https://accounts.google.com",sub:subject,aud:env.GOOGLE_SIGN_IN_CLIENT_ID,
+      exp:Math.floor(Date.now()/1000)+3600,iat:++issuedAt,email,email_verified:true,nonce:authorization.searchParams.get("nonce"),
+    }].map(value=>Buffer.from(JSON.stringify(value)).toString("base64url")).join(".");
+    signedToken = encoded + "." + Buffer.from(await crypto.subtle.sign("RSASSA-PKCS1-v1_5",pair.privateKey,new TextEncoder().encode(encoded))).toString("base64url");
+    const redirect = new URL(authorization.searchParams.get("redirect_uri")!);
+    redirect.search = new URLSearchParams({ state:authorization.searchParams.get("state")!,code:"fixture-code" }).toString();
+    const callback = await googleSignInCallback(new Request(redirect,{headers:{Cookie:browser}}),env);
+    return { browser,callback,redirect };
+  }
+
+  try {
+    const gmail = await google("managed-subject","first@gmail.com");
+    expect(gmail.callback.headers.get("Location")).toBe(origin+"/auth/google");
+    expect((await googleSignInCallback(new Request(gmail.redirect,{headers:{Cookie:gmail.browser}}),env))
+      .headers.get("Location")).toBe(origin+"/auth/login?google=failed");
+    const signed = await api("POST","auth/google/finish",{username:"google-owner"},gmail.browser);
+    expect(signed.status).toBe(200);
+    const firstSession = session(signed);
+    expect(await (await api("GET","session",undefined,firstSession)).json())
+      .toMatchObject({ hasPassword:false,googleManagedRecovery:true,user:{email:"first@gmail.com"} });
+
+    const proof = await google("managed-subject","first@gmail.com","two-factor/google",firstSession);
+    expect(proof.callback.headers.get("Location")).toBe(origin+"/settings/two-factor");
+    const settingsCookie = firstSession + "; " + proof.browser;
+    expect(await (await api("GET","auth/two-factor",undefined,settingsCookie)).json())
+      .toMatchObject({ method:"google",googleVerified:true });
+    const enrollment = await api("POST","auth/two-factor/enrollment",{},settingsCookie);
+    expect(enrollment.status).toBe(200);
+    expect((await api("POST","auth/two-factor/enrollment",{},settingsCookie)).status).toBe(400);
+
+    const recovery = await google("managed-subject","first@gmail.com","password/set-request",firstSession);
+    expect((await api("POST","auth/google/email/request",undefined,recovery.browser)).status).toBe(200);
+    const oldLink = mail.at(-1)!.searchParams.get("token")!;
+    const drift = await google("managed-subject","second@gmail.com");
+    const active = session(drift.callback);
+    expect(await (await api("GET","session",undefined,firstSession)).json()).toEqual({authenticated:false});
+    expect(await (await api("GET","session",undefined,active)).json()).toMatchObject({user:{email:"second@gmail.com"}});
+    expect((await api("POST","auth/google/password/complete",{token:oldLink,password:"stale-password"},recovery.browser)).status).toBe(400);
+
+    const fresh = await google("managed-subject","second@gmail.com","password/set-request",active);
+    expect((await api("POST","auth/google/email/request",undefined,fresh.browser)).status).toBe(200);
+    const firstPassword = { token:mail.at(-1)!.searchParams.get("token")!,password:"google-owner-password" };
+    const redemptions = await Promise.all(Array.from({length:2},()=>api("POST","auth/google/password/complete",firstPassword,fresh.browser)));
+    expect(redemptions.map(result=>result.status).sort()).toEqual([200,400]);
+    expect((await api("POST","auth/login",{email:"second@gmail.com",password:firstPassword.password})).status).toBe(200);
+    const mailCount = mail.length;
+    await api("POST","auth/password-reset/request",{email:"second@gmail.com"});
+    expect(mail).toHaveLength(mailCount);
+
+    const external = await google("external-subject","owner@example.test");
+    expect((await api("POST","auth/google/finish",{username:"external-owner"},external.browser)).status).toBe(400);
+    expect((await api("POST","auth/google/email/request",undefined,external.browser)).status).toBe(200);
+    const token = mail.at(-1)!.searchParams.get("token")!;
+    expect((await api("POST","auth/google/email/verify",{token},gmail.browser)).status).toBe(400);
+    expect((await api("POST","auth/google/email/verify",{token},external.browser)).status).toBe(200);
+    expect((await api("POST","auth/google/finish",{username:"external-owner"},external.browser)).status).toBe(200);
+
+    const id = crypto.randomUUID(), tenant = crypto.randomUUID(), password = "native-owner-password";
+    await db.batch([
+      db.prepare("INSERT INTO tenants(id) VALUES (?)").bind(tenant),
+      db.prepare("INSERT INTO auth_users(id,email,email_verified) VALUES (?,'native@example.test',1)").bind(id),
+      db.prepare("INSERT INTO native_accounts(user_id,tenant_id,username,password_hash) VALUES (?,?,'native-new',?)").bind(id,tenant,await hashPassword(password)),
+    ]);
+    const linked = await google("linked-subject","native@example.test");
+    expect((await api("POST","auth/google/finish",{password:"wrong-native-password"},linked.browser)).status).toBe(401);
+    const authorized = await api("POST","auth/google/finish",{password},linked.browser);
+    expect(await (await api("GET","session",undefined,session(authorized))).json())
+      .toMatchObject({user:{id},team:{id:tenant},googleManagedRecovery:false});
+  } finally {
+    upstream.mockRestore();
+  }
 });

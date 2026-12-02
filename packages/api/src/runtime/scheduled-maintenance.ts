@@ -22,6 +22,7 @@ export async function runScheduledMaintenance(env: Env) {
         env.DB.prepare("DELETE FROM revoked_browser_sessions WHERE expires_at<=?1").bind(now),
         env.DB.prepare("DELETE FROM auth_verification_tokens WHERE expires_at<=?1").bind(now),
         env.DB.prepare("DELETE FROM auth_password_reset_tokens WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM native_google_attempts WHERE expires_at<=?1").bind(now),
       ]);
       await pruneD1Totp(env.DB,now);
       if (env.SCHEDULER) await env.SCHEDULER.get(env.SCHEDULER.idFromName("global")).fetch("https://scheduler/wake", { method: "POST" });

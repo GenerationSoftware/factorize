@@ -12,10 +12,14 @@ type NativeAccount = {
   email_verified: number;
   password_hash: string;
   session_version: number;
+  google_linked: number;
+  google_managed: number;
 };
 
-const accountSelect = `SELECT a.*, u.email, u.email_verified
-  FROM native_accounts a JOIN auth_users u ON u.id=a.user_id`;
+const accountSelect = `SELECT a.*, u.email, u.email_verified,
+    g.subject IS NOT NULL AS google_linked, coalesce(g.managed,0) AS google_managed
+  FROM native_accounts a JOIN auth_users u ON u.id=a.user_id
+  LEFT JOIN native_google_accounts g ON g.user_id=a.user_id`;
 
 export class D1NativeAccounts {
   constructor(private db: D1Database, private env: Env) {}
@@ -59,7 +63,7 @@ export class D1NativeAccounts {
   async requestEmail(email: string, purpose: "verify" | "reset") {
     validateAuthEmailConfig(this.env);
     const user = await this.db.prepare(accountSelect + " WHERE u.email=?1").bind(email).first<NativeAccount>();
-    if (user && (purpose === "verify" ? !user.email_verified : user.email_verified)) {
+    if (user && (purpose === "verify" ? !user.email_verified : user.email_verified && user.password_hash && !user.google_managed)) {
       await this.issueEmail(user.user_id, user.email, purpose);
     }
   }
@@ -74,7 +78,9 @@ export class D1NativeAccounts {
     const passwordHash = await hashPassword(password);
     const [, changed] = await this.db.batch<NativeAccount>([
       this.db.prepare(`UPDATE auth_password_reset_tokens SET consumed_by=?2
-        WHERE digest=?1 AND expires_at>?3 AND consumed_by IS NULL RETURNING user_id`)
+        WHERE digest=?1 AND expires_at>?3 AND consumed_by IS NULL
+          AND NOT EXISTS (SELECT 1 FROM native_google_accounts WHERE user_id=auth_password_reset_tokens.user_id AND managed=1)
+          RETURNING user_id`)
         .bind(digest, claim, Date.now()),
       this.db.prepare(`UPDATE native_accounts SET password_hash=?3,session_version=session_version+1
         WHERE user_id=(SELECT user_id FROM auth_password_reset_tokens WHERE digest=?1 AND consumed_by=?2)

@@ -1,3 +1,4 @@
+import { digestFor as googleBrowserDigest, googleEnabled } from "./google-sign-in";
 import { decrypt, encrypt } from "../../crypto";
 import type { Env } from "../../types";
 import { verifyPassword } from "./auth";
@@ -13,6 +14,8 @@ const expired = () => fail(400, "This two-factor request expired. Start again.")
 const incorrect = () => fail(401, "The code is incorrect or has already been used.");
 const throttled = () => fail(429, "Too many attempts. Wait five minutes and try again.");
 const duration = ttlSeconds * 1000;
+const googleProof = `SELECT 1 FROM native_google_attempts a JOIN native_google_accounts g ON g.subject=a.subject
+  WHERE a.browser_digest=`;
 const account = "SELECT 1 FROM native_accounts WHERE user_id=?1 AND tenant_id=?2 AND session_version=?3";
 
 export class D1Totp {
@@ -34,8 +37,12 @@ export class D1Totp {
       .bind(userId,kind,now+duration,now,limit).first();
   }
 
-  async status(identity: Identity) {
-    return { enabled: !!await this.factor(identity.userId), available: !!totpKey(this.env), method: "password", googleVerified: false };
+  async status(request: Request, identity: Identity, passwordHash: string, googleLinked: boolean) {
+    const method = passwordHash ? "password" : googleLinked && googleEnabled(this.env) ? "google" : "unavailable";
+    const digest = method === "google" ? await googleBrowserDigest(request,this.env) : null;
+    const proof = digest && await this.db.prepare(`${googleProof}?1 AND g.user_id=?2 AND a.password_user_id=?2
+      AND a.totp_settings_version=?3 AND a.expires_at>?4`).bind(digest,identity.userId,identity.sessionVersion,Date.now()).first();
+    return { enabled: !!await this.factor(identity.userId), available: !!totpKey(this.env), method, googleVerified: !!proof };
   }
 
   async beginLogin(identity: Identity, returnTo: string) {
@@ -81,20 +88,29 @@ export class D1Totp {
     };
   }
 
-  async beginEnrollment(identity: Identity, passwordHash: string, password?: string) {
+  async beginEnrollment(request: Request, identity: Identity, passwordHash: string, password?: string) {
     const key = totpKey(this.env);
     if (!key) return fail(503,"Two-factor enrollment is not configured.");
     if (await this.factor(identity.userId)) return fail(409,"Two-factor authentication is already enabled.");
     if (!await this.attempt(identity.userId,"settings")) return throttled();
-    if (!password || !await verifyPassword(password,passwordHash)) return fail(401,"Confirm your current password.");
+    const googleDigest = passwordHash ? null : await googleBrowserDigest(request,this.env);
+    if (passwordHash ? !password || !await verifyPassword(password,passwordHash) : !googleDigest) {
+      return fail(401,"Confirm your current password or your linked Google account.");
+    }
     const secret = binaryBase32(crypto.getRandomValues(new Uint8Array(20)));
     const value = token(), digest = await digestNew(this.env,"enroll",value);
-    const saved = await this.db.prepare(`INSERT INTO native_totp_enrollments(user_id,digest,session_version,encrypted_secret,expires_at)
+    const now = Date.now();
+    const [saved] = await this.db.batch([this.db.prepare(`INSERT INTO native_totp_enrollments(user_id,digest,session_version,encrypted_secret,expires_at)
       SELECT ?1,?4,?3,?5,?6 WHERE EXISTS (${account}) AND NOT EXISTS (SELECT 1 FROM native_totp WHERE user_id=?1)
+      AND (?7=1 OR EXISTS(${googleProof}?8 AND g.user_id=?1 AND a.password_user_id=?1
+        AND a.totp_settings_version=?3 AND a.expires_at>?9))
       ON CONFLICT(user_id) DO UPDATE SET digest=excluded.digest,session_version=excluded.session_version,
         encrypted_secret=excluded.encrypted_secret,expires_at=excluded.expires_at RETURNING digest`)
-      .bind(identity.userId,identity.tenantId,identity.sessionVersion,digest,await encrypt(secret,key),Date.now()+duration).first();
-    if (!saved) return expired();
+      .bind(identity.userId,identity.tenantId,identity.sessionVersion,digest,await encrypt(secret,key),now+duration,Number(!!passwordHash),googleDigest,now),
+      this.db.prepare(`DELETE FROM native_google_attempts WHERE browser_digest=?1 AND EXISTS(
+        SELECT 1 FROM native_totp_enrollments WHERE user_id=?2 AND digest=?3)`).bind(googleDigest,identity.userId,digest),
+    ]);
+    if (!saved.results.length) return expired();
     const uri = new URL("otpauth://totp/Factorize:" + encodeURIComponent(identity.email));
     uri.search = new URLSearchParams({ secret, issuer:"Factorize",algorithm:"SHA1",digits:"6",period:"30" }).toString();
     return { secret, uri:uri.href, cookie:cookie(this.env,"enroll",value,ttlSeconds) };
@@ -135,18 +151,25 @@ export class D1Totp {
     } : expired();
   }
 
-  async disable(identity: Identity, passwordHash: string, input: {password?:string;code:string}) {
+  async disable(request: Request, identity: Identity, passwordHash: string, input: {password?:string;code:string}) {
     const factor = await this.factor(identity.userId);
     if (!factor) return fail(409,"Two-factor authentication is not enabled.");
     if (!await this.attempt(identity.userId,"settings")) return throttled();
-    if (!input.password || !await verifyPassword(input.password,passwordHash)) return fail(401,"Confirm your current password.");
+    const googleDigest = passwordHash ? null : await googleBrowserDigest(request,this.env);
+    if (passwordHash ? !input.password || !await verifyPassword(input.password,passwordHash) : !googleDigest) {
+      return fail(401,"Confirm your current password or your linked Google account.");
+    }
     if (!await this.attempt(identity.userId,"code")) return throttled();
     const proof = await this.proof(identity.userId,factor,input.code);
     if (!proof) return incorrect();
     const [changed] = await this.db.batch([
       this.markProof(identity.userId,factor,proof,
-        "EXISTS (SELECT 1 FROM native_accounts WHERE user_id=?1 AND tenant_id=?6 AND session_version=?7)",
-        [identity.tenantId,identity.sessionVersion]),
+        `EXISTS (SELECT 1 FROM native_accounts WHERE user_id=?1 AND tenant_id=?6 AND session_version=?7)
+          AND (?8=1 OR EXISTS(${googleProof}?9 AND g.user_id=?1 AND a.password_user_id=?1
+            AND a.totp_settings_version=?7 AND a.expires_at>?10))`,
+        [identity.tenantId,identity.sessionVersion,Number(!!passwordHash),googleDigest,Date.now()]),
+      this.db.prepare(`DELETE FROM native_google_attempts WHERE browser_digest=?1 AND EXISTS(
+        SELECT 1 FROM native_totp WHERE user_id=?2 AND proof_id=?3)`).bind(googleDigest,identity.userId,proof.id),
       this.db.prepare(`UPDATE native_accounts SET session_version=session_version+1
         WHERE user_id=?1 AND EXISTS (SELECT 1 FROM native_totp WHERE user_id=?1 AND proof_id=?2)`)
         .bind(identity.userId,proof.id),
@@ -164,7 +187,7 @@ export class D1Totp {
   }
 
   // All dependent writes are gated by the unique proof ID in the same batch.
-  private markProof(userId: string, factor: Factor, proof: Proof, guard: string, args: (string | number)[]) {
+  private markProof(userId: string, factor: Factor, proof: Proof, guard: string, args: (string | number | null)[]) {
     return this.db.prepare(`UPDATE native_totp SET last_counter=COALESCE(?4,last_counter),proof_id=?3
       WHERE user_id=?1 AND generation=?2 AND ${guard} AND (
         (?4 IS NOT NULL AND last_counter<?4) OR
