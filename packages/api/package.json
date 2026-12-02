@@ -26,6 +26,7 @@
     "@earendil-works/pi-durable": "~1.6.1",
     "@earendil-works/pi-schema": "~1.6.1",
     "@jmespath-community/jmespath": "^1.5.1",
+    "@modelcontextprotocol/ext-tasks": "0.2.3",
     "@modelcontextprotocol/hono": "2.0.2",
     "@modelcontextprotocol/server": "2.4.0",
     "agents": "^0.34.1",

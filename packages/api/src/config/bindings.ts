@@ -1,4 +1,5 @@
 export interface Env {
+  AGENT_RUNNER?: DurableObjectNamespace;
   CLIENT_SSH?: DurableObjectNamespace;
   HETZNER_SSH?: DurableObjectNamespace;
   SCHEDULER?: DurableObjectNamespace;

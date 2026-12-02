@@ -21,7 +21,7 @@ test("a team member with read access can open workload details from the table", 
   const navigation = page.getByRole("navigation", { name: "Dashboard navigation" });
   await expect(navigation.getByRole("link", { name: "Workloads" })).toHaveAttribute("aria-current", "page");
   const links = await navigation.getByRole("link").allTextContents();
-  expect(links).toEqual(["Clients", "Workloads", "Apps", "Events", "Settings"]);
+  expect(links).toEqual(["Clients", "Workloads", "Apps", "Events", "Agents", "Settings"]);
   await expect(page).toHaveURL(origin + "/workloads");
   const table = page.getByRole("table", { name: "Workloads" });
   await expect(table.getByRole("columnheader", { name: "Provider" })).toBeVisible();

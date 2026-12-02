@@ -1,3 +1,4 @@
+import { agentTaskRequest, TASKS_EXTENSION } from "../../agents/api/mcp";
 import { Hono } from "hono";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMcpHonoApp } from "@modelcontextprotocol/hono";
@@ -16,7 +17,7 @@ import { mcpMissingScopes } from "./mcp-oauth-scopes";
 
 export async function dispatchMcp(request: Request, env: Env, auth: OAuthProps | null, ctx: ExecutionContext, oauthPolicy: Awaited<ReturnType<typeof oauthResourceAuthorization>>["policy"]): Promise<Response> {
   if (!auth) return mcpOAuthChallenge(env);
-  const mcpService = new ApiService(env, auth);
+  const mcpService = new ApiService(env, auth, ctx);
   mcpSignals.set(mcpService,request.signal);
   if (request.method === "POST") {
     let mcpBytes=0;
@@ -78,13 +79,22 @@ function mcpAppFor(hostname: string) {
         const listener = listeners.get(c.req.raw);
         if (listener) return listener();
         const parsedBody = (c as any).get("parsedBody");
+        const service = mcpServices.get(c.req.raw);
+        if (service) {
+          const task = await agentTaskRequest(c.req.raw,parsedBody,service);
+          if (task) return task;
+        }
         const response = await mcpHandler.fetch(c.req.raw, { parsedBody });
         // The SDK's core discovery codec strips draft capabilities. Add the
         // Events capability after the SDK validates and encodes discovery.
         if (parsedBody?.method !== "server/discover" || !response.ok ||
             !response.headers.get("Content-Type")?.startsWith("application/json")) return response;
         const message = await response.json<{ result?: { capabilities?: Record<string, unknown> } }>();
-        if (message.result?.capabilities) message.result.capabilities.events = {};
+        if (message.result?.capabilities) {
+          const capabilities = message.result.capabilities;
+          capabilities.events = {};
+          capabilities.extensions = { ...(capabilities.extensions as Record<string, unknown>), [TASKS_EXTENSION]: {} };
+        }
         return Response.json(message, { status: response.status, headers: response.headers });
       });
       app = new Hono();

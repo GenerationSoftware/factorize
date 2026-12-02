@@ -3124,6 +3124,346 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List saved Agents
+         * @description Requires the agents:read scope.
+         *
+         *     Accepts a scoped bearer token or interactive owner session.
+         */
+        get: operations["get_api_v1_agents"];
+        put?: never;
+        /**
+         * Create a saved Agent
+         * @description Requires the agents:manage and agents:assign scopes.
+         *
+         *     Accepts a scoped bearer token or interactive owner session.
+         */
+        post: operations["post_api_v1_agents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a saved Agent
+         * @description Requires the agents:read scope.
+         *
+         *     Accepts a scoped bearer token or interactive owner session.
+         */
+        get: operations["get_api_v1_agents_agentId"];
+        /**
+         * Update a saved Agent
+         * @description Requires the agents:manage scope.
+         *
+         *     Accepts a scoped bearer token or interactive owner session.
+         */
+        put: operations["put_api_v1_agents_agentId"];
+        post?: never;
+        /**
+         * Archive a saved Agent
+         * @description Requires the agents:manage scope.
+         *
+         *     Accepts a scoped bearer token or interactive owner session.
+         */
+        delete: operations["delete_api_v1_agents_agentId"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agentId}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Launch an Agent run
+         * @description Requires the agents:run scope.
+         *
+         *     Accepts a scoped bearer token or interactive owner session.
+         */
+        post: operations["post_api_v1_agents_agentId_runs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Agent runs
+         * @description Requires the agents:read scope.
+         *
+         *     Accepts a scoped bearer token or interactive owner session.
+         */
+        get: operations["get_api_v1_agent_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-runs/{runId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect an Agent run
+         * @description Requires the agents:read scope.
+         *
+         *     Accepts a scoped bearer token or interactive owner session.
+         */
+        get: operations["get_api_v1_agent_runs_runId"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-runs/{runId}/input": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer pending Agent input
+         * @description Requires the agents:respond scope.
+         *
+         *     Accepts a scoped bearer token or interactive owner session.
+         */
+        post: operations["post_api_v1_agent_runs_runId_input"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-runs/{runId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request cancellation of an Agent run
+         * @description Requires the agents:cancel scope.
+         *
+         *     Accepts a scoped bearer token or interactive owner session.
+         */
+        post: operations["post_api_v1_agent_runs_runId_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Agent workload roles
+         * @description Requires the agents:read scope.
+         *
+         *     Accepts a scoped bearer token or interactive owner session.
+         */
+        get: operations["get_api_v1_agent_roles"];
+        put?: never;
+        /**
+         * Create an Agent workload role
+         * @description Requires the agents:assign scope.
+         *
+         *     An interactive owner session is required; bearer tokens cannot call this operation.
+         */
+        post: operations["post_api_v1_agent_roles"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-roles/{roleId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update an Agent workload role
+         * @description Requires the agents:assign scope.
+         *
+         *     An interactive owner session is required; bearer tokens cannot call this operation.
+         */
+        put: operations["put_api_v1_agent_roles_roleId"];
+        post?: never;
+        /**
+         * Revoke an Agent workload role
+         * @description Requires the agents:assign scope.
+         *
+         *     An interactive owner session is required; bearer tokens cannot call this operation.
+         */
+        delete: operations["delete_api_v1_agent_roles_roleId"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Agent model connections
+         * @description Requires the agents:read scope.
+         *
+         *     Accepts a scoped bearer token or interactive owner session.
+         */
+        get: operations["get_api_v1_agent_connections"];
+        put?: never;
+        /**
+         * Create an OpenAI model connection
+         * @description Requires the agents:assign scope.
+         *
+         *     An interactive owner session is required; bearer tokens cannot call this operation.
+         */
+        post: operations["post_api_v1_agent_connections"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agentId}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the Events that launch an Agent
+         * @description Requires the agents:read scope.
+         *
+         *     Accepts a scoped bearer token or interactive owner session.
+         */
+        get: operations["get_api_v1_agents_agentId_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agentId}/events/{eventId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Launch an Agent when this Event occurs
+         * @description Requires the agents:assign scope.
+         *
+         *     An interactive owner session is required; bearer tokens cannot call this operation.
+         */
+        put: operations["put_api_v1_agents_agentId_events_eventId"];
+        post?: never;
+        /**
+         * Remove an Agent Event binding
+         * @description Requires the agents:assign scope.
+         *
+         *     An interactive owner session is required; bearer tokens cannot call this operation.
+         */
+        delete: operations["delete_api_v1_agents_agentId_events_eventId"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-trace-destination": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the team Arize AX destination
+         * @description Requires the agents:assign scope.
+         *
+         *     An interactive owner session is required; bearer tokens cannot call this operation.
+         */
+        get: operations["get_api_v1_agent_trace_destination"];
+        /**
+         * Configure the team Arize AX destination
+         * @description Requires the agents:assign scope.
+         *
+         *     An interactive owner session is required; bearer tokens cannot call this operation.
+         */
+        put: operations["put_api_v1_agent_trace_destination"];
+        post?: never;
+        /**
+         * Disable Agent trace exports
+         * @description Requires the agents:assign scope.
+         *
+         *     An interactive owner session is required; bearer tokens cannot call this operation.
+         */
+        delete: operations["delete_api_v1_agent_trace_destination"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3545,7 +3885,7 @@ export interface operations {
                             /** @constant */
                             role: "owner";
                         };
-                        capabilities: ("team:read" | "team:write" | "triggers:read" | "triggers:write" | "integrations:read" | "integrations:write" | "vms:read" | "vms:edit" | "apps:manage")[];
+                        capabilities: ("team:read" | "team:write" | "triggers:read" | "triggers:write" | "integrations:read" | "integrations:write" | "vms:read" | "vms:edit" | "agents:read" | "agents:manage" | "agents:run" | "agents:respond" | "agents:cancel" | "agents:assign" | "apps:manage")[];
                         /** Format: date-time */
                         expiresAt: string;
                         googleManagedRecovery?: boolean;
@@ -4792,7 +5132,7 @@ export interface operations {
                     "application/json": {
                         id: string;
                         name: string;
-                        scopes: ("team:read" | "team:write" | "triggers:read" | "triggers:write" | "integrations:read" | "integrations:write" | "vms:read" | "vms:edit")[];
+                        scopes: ("team:read" | "team:write" | "triggers:read" | "triggers:write" | "integrations:read" | "integrations:write" | "vms:read" | "vms:edit" | "agents:read" | "agents:manage" | "agents:run" | "agents:respond" | "agents:cancel" | "agents:assign")[];
                         created_at: string;
                         expires_at: string;
                         last_used_at?: string | null;
@@ -4821,7 +5161,7 @@ export interface operations {
             content: {
                 "application/json": {
                     name: string;
-                    scopes: ("team:read" | "team:write" | "triggers:read" | "triggers:write" | "integrations:read" | "integrations:write" | "vms:read" | "vms:edit")[];
+                    scopes: ("team:read" | "team:write" | "triggers:read" | "triggers:write" | "integrations:read" | "integrations:write" | "vms:read" | "vms:edit" | "agents:read" | "agents:manage" | "agents:run" | "agents:respond" | "agents:cancel" | "agents:assign")[];
                     expiryDays: 7 | 30 | 90;
                 };
             };
@@ -4836,7 +5176,7 @@ export interface operations {
                     "application/json": {
                         id: string;
                         name: string;
-                        scopes: ("team:read" | "team:write" | "triggers:read" | "triggers:write" | "integrations:read" | "integrations:write" | "vms:read" | "vms:edit")[];
+                        scopes: ("team:read" | "team:write" | "triggers:read" | "triggers:write" | "integrations:read" | "integrations:write" | "vms:read" | "vms:edit" | "agents:read" | "agents:manage" | "agents:run" | "agents:respond" | "agents:cancel" | "agents:assign")[];
                         created_at: string;
                         expires_at: string;
                         last_used_at?: string | null;
@@ -4939,7 +5279,7 @@ export interface operations {
                 "application/json": {
                     /** @description Complete owner-selected effective scope set for this connection. */
                     scopes?: string[];
-                    disabledScopes?: ("team:read" | "team:write" | "triggers:read" | "triggers:write" | "integrations:read" | "integrations:write" | "vms:read" | "vms:edit" | "proxy:use" | "apps:manage")[];
+                    disabledScopes?: ("team:read" | "team:write" | "triggers:read" | "triggers:write" | "integrations:read" | "integrations:write" | "vms:read" | "vms:edit" | "agents:read" | "agents:manage" | "agents:run" | "agents:respond" | "agents:cancel" | "agents:assign" | "proxy:use" | "apps:manage")[];
                     /** @description Integration ID to approved epoch-bound scope, or false to block. Explicit approval is required to re-enable a blocked integration, including when scopes are supplied. */
                     integrationOverrides?: {
                         [key: string]: string | false;
@@ -10627,6 +10967,1316 @@ export interface operations {
             404: components["responses"]["Error404"];
             409: components["responses"]["Error409"];
             415: components["responses"]["Error415"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    get_api_v1_agents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List saved Agents */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            name: string;
+                            prompt: string;
+                            /** Format: uuid */
+                            connectionId: string;
+                            model: string;
+                            /** Format: uuid */
+                            roleId: string;
+                            skills: string[];
+                            exportTrace?: boolean;
+                            childAgents?: string[];
+                            maxTokens: number;
+                            maxDurationMs: number;
+                            /** Format: uuid */
+                            id: string;
+                            revision: number;
+                            /** Format: date-time */
+                            createdAt: string;
+                            /** Format: date-time */
+                            updatedAt: string;
+                            archivedAt: string | null;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    post_api_v1_agents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name: string;
+                    prompt: string;
+                    /** Format: uuid */
+                    connectionId: string;
+                    model: string;
+                    /** Format: uuid */
+                    roleId: string;
+                    skills: string[];
+                    exportTrace?: boolean;
+                    childAgents?: string[];
+                    maxTokens: number;
+                    maxDurationMs: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Create a saved Agent */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        name: string;
+                        prompt: string;
+                        /** Format: uuid */
+                        connectionId: string;
+                        model: string;
+                        /** Format: uuid */
+                        roleId: string;
+                        skills: string[];
+                        exportTrace?: boolean;
+                        childAgents?: string[];
+                        maxTokens: number;
+                        maxDurationMs: number;
+                        /** Format: uuid */
+                        id: string;
+                        revision: number;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        archivedAt: string | null;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            415: components["responses"]["Error415"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    get_api_v1_agents_agentId: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a saved Agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        name: string;
+                        prompt: string;
+                        /** Format: uuid */
+                        connectionId: string;
+                        model: string;
+                        /** Format: uuid */
+                        roleId: string;
+                        skills: string[];
+                        exportTrace?: boolean;
+                        childAgents?: string[];
+                        maxTokens: number;
+                        maxDurationMs: number;
+                        /** Format: uuid */
+                        id: string;
+                        revision: number;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        archivedAt: string | null;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    put_api_v1_agents_agentId: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name: string;
+                    prompt: string;
+                    /** Format: uuid */
+                    connectionId: string;
+                    model: string;
+                    /** Format: uuid */
+                    roleId: string;
+                    skills: string[];
+                    exportTrace?: boolean;
+                    childAgents?: string[];
+                    maxTokens: number;
+                    maxDurationMs: number;
+                    revision?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Update a saved Agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        name: string;
+                        prompt: string;
+                        /** Format: uuid */
+                        connectionId: string;
+                        model: string;
+                        /** Format: uuid */
+                        roleId: string;
+                        skills: string[];
+                        exportTrace?: boolean;
+                        childAgents?: string[];
+                        maxTokens: number;
+                        maxDurationMs: number;
+                        /** Format: uuid */
+                        id: string;
+                        revision: number;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        archivedAt: string | null;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            415: components["responses"]["Error415"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    delete_api_v1_agents_agentId: {
+        parameters: {
+            query?: {
+                revision?: number;
+            };
+            header?: never;
+            path: {
+                agentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Archive a saved Agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        name: string;
+                        prompt: string;
+                        /** Format: uuid */
+                        connectionId: string;
+                        model: string;
+                        /** Format: uuid */
+                        roleId: string;
+                        skills: string[];
+                        exportTrace?: boolean;
+                        childAgents?: string[];
+                        maxTokens: number;
+                        maxDurationMs: number;
+                        /** Format: uuid */
+                        id: string;
+                        revision: number;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        archivedAt: string | null;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    post_api_v1_agents_agentId_runs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    input?: string;
+                    idempotencyKey?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Launch an Agent run */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        taskId: string;
+                        /** @enum {string} */
+                        status: "working" | "input_required" | "completed" | "failed" | "cancelled";
+                        statusMessage?: string;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        lastUpdatedAt: string;
+                        /** Format: uuid */
+                        agentId: string;
+                        agentName: string;
+                        /** Format: uuid */
+                        parentRunId?: string;
+                        task: {
+                            /** Format: uuid */
+                            taskId: string;
+                            /** @enum {string} */
+                            status: "working" | "input_required" | "completed" | "failed" | "cancelled";
+                            statusMessage?: string;
+                            /** Format: date-time */
+                            createdAt: string;
+                            /** Format: date-time */
+                            lastUpdatedAt: string;
+                            ttlMs: null;
+                            pollIntervalMs: number;
+                            inputRequests?: {
+                                [key: string]: {
+                                    /** @constant */
+                                    method: "elicitation/create";
+                                    params: {
+                                        /** @constant */
+                                        mode: "form";
+                                        message: string;
+                                        requestedSchema: {
+                                            /** @constant */
+                                            type: "object";
+                                            properties: {
+                                                [key: string]: {
+                                                    /** @constant */
+                                                    type: "string";
+                                                    title?: string;
+                                                };
+                                            };
+                                            required?: string[];
+                                        };
+                                    };
+                                };
+                            };
+                            result?: {
+                                /** @constant */
+                                resultType: "complete";
+                                content: {
+                                    /** @constant */
+                                    type: "text";
+                                    text: string;
+                                }[];
+                                isError?: boolean;
+                            };
+                            error?: {
+                                code: number;
+                                message: string;
+                            };
+                        };
+                        configuration: {
+                            name: string;
+                            prompt: string;
+                            /** Format: uuid */
+                            connectionId: string;
+                            model: string;
+                            /** Format: uuid */
+                            roleId: string;
+                            skills: string[];
+                            exportTrace?: boolean;
+                            childAgents?: string[];
+                            maxTokens: number;
+                            maxDurationMs: number;
+                            /** Format: uuid */
+                            id: string;
+                            revision: number;
+                            /** Format: date-time */
+                            createdAt: string;
+                            /** Format: date-time */
+                            updatedAt: string;
+                            archivedAt: string | null;
+                        };
+                        childRunIds?: string[];
+                        pinnedSkills: {
+                            uri: string;
+                            digest: string;
+                        }[];
+                        messages: {
+                            /** @enum {string} */
+                            role: "user" | "assistant";
+                            text: string;
+                            truncated: boolean;
+                        }[];
+                        tools: {
+                            name: string;
+                            /** @enum {string} */
+                            status: "working" | "completed" | "failed" | "uncertain";
+                            durationMs?: number;
+                            startedAt?: number;
+                        }[];
+                        usage: {
+                            inputTokens: number;
+                            outputTokens: number;
+                            costUsd: number | null;
+                            /** @enum {string} */
+                            costSource?: "configured" | "catalog" | "provider";
+                        };
+                        traceExport?: {
+                            /** @enum {string} */
+                            state: "pending" | "sending" | "accepted" | "partial" | "failed" | "disabled";
+                            rejectedSpans?: string;
+                            httpStatus?: number;
+                        };
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            415: components["responses"]["Error415"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    get_api_v1_agent_runs: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+                agentId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List Agent runs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            taskId: string;
+                            /** @enum {string} */
+                            status: "working" | "input_required" | "completed" | "failed" | "cancelled";
+                            statusMessage?: string;
+                            /** Format: date-time */
+                            createdAt: string;
+                            /** Format: date-time */
+                            lastUpdatedAt: string;
+                            /** Format: uuid */
+                            agentId: string;
+                            agentName: string;
+                            /** Format: uuid */
+                            parentRunId?: string;
+                        }[];
+                        nextCursor: string | null;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    get_api_v1_agent_runs_runId: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Inspect an Agent run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        taskId: string;
+                        /** @enum {string} */
+                        status: "working" | "input_required" | "completed" | "failed" | "cancelled";
+                        statusMessage?: string;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        lastUpdatedAt: string;
+                        /** Format: uuid */
+                        agentId: string;
+                        agentName: string;
+                        /** Format: uuid */
+                        parentRunId?: string;
+                        task: {
+                            /** Format: uuid */
+                            taskId: string;
+                            /** @enum {string} */
+                            status: "working" | "input_required" | "completed" | "failed" | "cancelled";
+                            statusMessage?: string;
+                            /** Format: date-time */
+                            createdAt: string;
+                            /** Format: date-time */
+                            lastUpdatedAt: string;
+                            ttlMs: null;
+                            pollIntervalMs: number;
+                            inputRequests?: {
+                                [key: string]: {
+                                    /** @constant */
+                                    method: "elicitation/create";
+                                    params: {
+                                        /** @constant */
+                                        mode: "form";
+                                        message: string;
+                                        requestedSchema: {
+                                            /** @constant */
+                                            type: "object";
+                                            properties: {
+                                                [key: string]: {
+                                                    /** @constant */
+                                                    type: "string";
+                                                    title?: string;
+                                                };
+                                            };
+                                            required?: string[];
+                                        };
+                                    };
+                                };
+                            };
+                            result?: {
+                                /** @constant */
+                                resultType: "complete";
+                                content: {
+                                    /** @constant */
+                                    type: "text";
+                                    text: string;
+                                }[];
+                                isError?: boolean;
+                            };
+                            error?: {
+                                code: number;
+                                message: string;
+                            };
+                        };
+                        configuration: {
+                            name: string;
+                            prompt: string;
+                            /** Format: uuid */
+                            connectionId: string;
+                            model: string;
+                            /** Format: uuid */
+                            roleId: string;
+                            skills: string[];
+                            exportTrace?: boolean;
+                            childAgents?: string[];
+                            maxTokens: number;
+                            maxDurationMs: number;
+                            /** Format: uuid */
+                            id: string;
+                            revision: number;
+                            /** Format: date-time */
+                            createdAt: string;
+                            /** Format: date-time */
+                            updatedAt: string;
+                            archivedAt: string | null;
+                        };
+                        childRunIds?: string[];
+                        pinnedSkills: {
+                            uri: string;
+                            digest: string;
+                        }[];
+                        messages: {
+                            /** @enum {string} */
+                            role: "user" | "assistant";
+                            text: string;
+                            truncated: boolean;
+                        }[];
+                        tools: {
+                            name: string;
+                            /** @enum {string} */
+                            status: "working" | "completed" | "failed" | "uncertain";
+                            durationMs?: number;
+                            startedAt?: number;
+                        }[];
+                        usage: {
+                            inputTokens: number;
+                            outputTokens: number;
+                            costUsd: number | null;
+                            /** @enum {string} */
+                            costSource?: "configured" | "catalog" | "provider";
+                        };
+                        traceExport?: {
+                            /** @enum {string} */
+                            state: "pending" | "sending" | "accepted" | "partial" | "failed" | "disabled";
+                            rejectedSpans?: string;
+                            httpStatus?: number;
+                        };
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    post_api_v1_agent_runs_runId_input: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    inputResponses: {
+                        [key: string]: {
+                            /** @constant */
+                            action: "accept";
+                            content?: {
+                                [key: string]: string;
+                            };
+                        } | {
+                            /** @constant */
+                            action: "decline";
+                        } | {
+                            /** @constant */
+                            action: "cancel";
+                        };
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Answer pending Agent input */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        taskId: string;
+                        /** @enum {string} */
+                        status: "working" | "input_required" | "completed" | "failed" | "cancelled";
+                        statusMessage?: string;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        lastUpdatedAt: string;
+                        ttlMs: null;
+                        pollIntervalMs: number;
+                        inputRequests?: {
+                            [key: string]: {
+                                /** @constant */
+                                method: "elicitation/create";
+                                params: {
+                                    /** @constant */
+                                    mode: "form";
+                                    message: string;
+                                    requestedSchema: {
+                                        /** @constant */
+                                        type: "object";
+                                        properties: {
+                                            [key: string]: {
+                                                /** @constant */
+                                                type: "string";
+                                                title?: string;
+                                            };
+                                        };
+                                        required?: string[];
+                                    };
+                                };
+                            };
+                        };
+                        result?: {
+                            /** @constant */
+                            resultType: "complete";
+                            content: {
+                                /** @constant */
+                                type: "text";
+                                text: string;
+                            }[];
+                            isError?: boolean;
+                        };
+                        error?: {
+                            code: number;
+                            message: string;
+                        };
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            415: components["responses"]["Error415"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    post_api_v1_agent_runs_runId_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Request cancellation of an Agent run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        taskId: string;
+                        /** @enum {string} */
+                        status: "working" | "input_required" | "completed" | "failed" | "cancelled";
+                        statusMessage?: string;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        lastUpdatedAt: string;
+                        ttlMs: null;
+                        pollIntervalMs: number;
+                        inputRequests?: {
+                            [key: string]: {
+                                /** @constant */
+                                method: "elicitation/create";
+                                params: {
+                                    /** @constant */
+                                    mode: "form";
+                                    message: string;
+                                    requestedSchema: {
+                                        /** @constant */
+                                        type: "object";
+                                        properties: {
+                                            [key: string]: {
+                                                /** @constant */
+                                                type: "string";
+                                                title?: string;
+                                            };
+                                        };
+                                        required?: string[];
+                                    };
+                                };
+                            };
+                        };
+                        result?: {
+                            /** @constant */
+                            resultType: "complete";
+                            content: {
+                                /** @constant */
+                                type: "text";
+                                text: string;
+                            }[];
+                            isError?: boolean;
+                        };
+                        error?: {
+                            code: number;
+                            message: string;
+                        };
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    get_api_v1_agent_roles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List Agent workload roles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            name: string;
+                            grants: {
+                                /** Format: uuid */
+                                connectionId: string;
+                                /** @constant */
+                                tool: "request_api";
+                                operation: string;
+                            }[];
+                            /** Format: uuid */
+                            id: string;
+                            revision: number;
+                            archivedAt: string | null;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    post_api_v1_agent_roles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name: string;
+                    grants: {
+                        /** Format: uuid */
+                        connectionId: string;
+                        /** @constant */
+                        tool: "request_api";
+                        operation: string;
+                    }[];
+                };
+            };
+        };
+        responses: {
+            /** @description Create an Agent workload role */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        name: string;
+                        grants: {
+                            /** Format: uuid */
+                            connectionId: string;
+                            /** @constant */
+                            tool: "request_api";
+                            operation: string;
+                        }[];
+                        /** Format: uuid */
+                        id: string;
+                        revision: number;
+                        archivedAt: string | null;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            415: components["responses"]["Error415"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    put_api_v1_agent_roles_roleId: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                roleId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name: string;
+                    grants: {
+                        /** Format: uuid */
+                        connectionId: string;
+                        /** @constant */
+                        tool: "request_api";
+                        operation: string;
+                    }[];
+                    revision?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Update an Agent workload role */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        name: string;
+                        grants: {
+                            /** Format: uuid */
+                            connectionId: string;
+                            /** @constant */
+                            tool: "request_api";
+                            operation: string;
+                        }[];
+                        /** Format: uuid */
+                        id: string;
+                        revision: number;
+                        archivedAt: string | null;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            415: components["responses"]["Error415"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    delete_api_v1_agent_roles_roleId: {
+        parameters: {
+            query?: {
+                revision?: number;
+            };
+            header?: never;
+            path: {
+                roleId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoke an Agent workload role */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        name: string;
+                        grants: {
+                            /** Format: uuid */
+                            connectionId: string;
+                            /** @constant */
+                            tool: "request_api";
+                            operation: string;
+                        }[];
+                        /** Format: uuid */
+                        id: string;
+                        revision: number;
+                        archivedAt: string | null;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    get_api_v1_agent_connections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List Agent model connections */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            name: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    post_api_v1_agent_connections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name: string;
+                    apiKey: string;
+                    pricing?: {
+                        inputUsdPerMillion: number;
+                        outputUsdPerMillion: number;
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Create an OpenAI model connection */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        name: string;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            415: components["responses"]["Error415"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    get_api_v1_agents_agentId_events: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List the Events that launch an Agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            eventId: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    put_api_v1_agents_agentId_events_eventId: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agentId: string;
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Launch an Agent when this Event occurs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        eventId: string;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    delete_api_v1_agents_agentId_events_eventId: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agentId: string;
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Remove an Agent Event binding */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        eventId: string;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    get_api_v1_agent_trace_destination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read the team Arize AX destination */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        destination: {
+                            spaceId: string;
+                            project: string;
+                        } | null;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    put_api_v1_agent_trace_destination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    spaceId: string;
+                    project: string;
+                    apiKey: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Configure the team Arize AX destination */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        spaceId: string;
+                        project: string;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
+            415: components["responses"]["Error415"];
+            429: components["responses"]["Error429"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    delete_api_v1_agent_trace_destination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Disable Agent trace exports */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            409: components["responses"]["Error409"];
             429: components["responses"]["Error429"];
             500: components["responses"]["Error500"];
             503: components["responses"]["Error503"];

@@ -364,3 +364,10 @@ function decodeBase64(body:string): Uint8Array<ArrayBuffer> {
   if(body.endsWith("==") ? (alphabet.indexOf(body.at(-3)!) & 15)!==0 : body.endsWith("=") && (alphabet.indexOf(body.at(-2)!) & 3)!==0) throw new Error();
   return Buffer.from(body,"base64");
 }
+
+/** Send an already scoped workload request through the credential boundary.
+ * The supplied authorization is checked again immediately before sending. */
+export function forwardWorkloadRequest(env: Env, tenantId: string, integration: string, path: string, request: Request,
+  authorize: () => Promise<{ integration: AgentIntegration }>, requireIdentity: () => Promise<unknown>) {
+  return new CredentialBackedEgress(env,tenantId,authorize,requireIdentity).forward(integration,path,request);
+}

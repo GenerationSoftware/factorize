@@ -1,3 +1,4 @@
+import { processAgentEvents, wakeDueAgentRuns } from "../agents/application/agents-service";
 import { nextD1GitHubDelay,processD1GitHubVerifications } from "../triggers/application/d1-webhook-service";
 import { d1DeliveryBatchSize,dispatchD1McpEvents } from "../subscriptions/application/d1-subscription-delivery";
 import { nextD1DeliveryDelay } from "../subscriptions/storage/d1-delivery-leases";
@@ -45,6 +46,8 @@ export class AlarmCoordinator extends DurableObject<Env> {
       try {
         const github = await processD1GitHubVerifications(this.env.DB,this.eventEnv());
         const schedules = await processD1Schedules(this.env.DB,new Date(),this.eventEnv());
+        await processAgentEvents(this.eventEnv());
+        await wakeDueAgentRuns(this.eventEnv());
         const delivered = await dispatchD1McpEvents(this.env.DB,this.eventEnv());
         await maintainProxyOperations(this.env);
         await cleanupAgentResponses(this.env);

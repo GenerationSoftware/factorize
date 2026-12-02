@@ -7,6 +7,7 @@ const tabs = [
   ["/workloads", "key", "Workloads"],
   ["/apps", "integrations", "Apps"],
   ["/events", "integrations", "Events"],
+  ["/agents", "users", "Agents"],
   ["/settings/permissions", "settings", "Settings"],
 ] as const;
 

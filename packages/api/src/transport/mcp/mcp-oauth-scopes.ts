@@ -1,3 +1,4 @@
+import { agentTaskScope } from "../../agents/api/mcp";
 import { D1AgentIntegrations } from "../../proxy/storage/d1-agent-integrations";
 import { requiredMcpToolScope } from "./registry";
 import { connectionAccess, requiredIntegrationScope, type AgentIntegration, type ConnectionPolicy } from "../../proxy/application/agent-integration-access";
@@ -16,7 +17,7 @@ export async function mcpMissingScopes(env: Env, auth: OAuthProps, body: unknown
     (method === "subscriptions/listen" && Array.isArray(params?.notifications?.resourceSubscriptions) &&
       params.notifications.resourceSubscriptions.some((item: unknown) => typeof item === "string" && item.startsWith("factorize://events/")));
   const scope = typeof name === "string" ? requiredMcpToolScope(name) : methodNeedsRead ? "triggers:read" :
-    resourceRead && typeof uri === "string" && uri.startsWith("proxy://responses/") ? "proxy:use" : undefined;
+    resourceRead && typeof uri === "string" && uri.startsWith("proxy://responses/") ? "proxy:use" : agentTaskScope(method);
   const missing = scope && !auth.scopes.includes(scope) ? [scope] : null;
 
   // Only local Factorize integration policy may request additional OAuth

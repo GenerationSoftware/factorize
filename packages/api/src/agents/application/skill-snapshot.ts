@@ -1,4 +1,3 @@
-import {manifest, parseSkill} from "agents/skills";
 import {builtinSkill} from "../../skills/builtin-skills";
 
 export interface SkillSnapshot {
@@ -14,6 +13,7 @@ export function snapshotBuiltinSkill(uri: string): SkillSnapshot {
 
 // Run storage supplies these bytes on every open, including after a Worker upgrade.
 export async function snapshotManifest(snapshots: readonly SkillSnapshot[]) {
+  const { manifest,parseSkill } = await import("agents/skills");
   const names = new Set<string>();
   const skills = [];
   for (const snapshot of snapshots) {

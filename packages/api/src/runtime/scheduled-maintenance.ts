@@ -1,3 +1,4 @@
+import { wakeDueAgentRuns } from "../agents/application/agents-service";
 import { pruneD1Totp } from "../auth/application/d1-totp";
 import { pruneCloudflareOAuth } from "../integrations/providers/cloudflare-oauth";
 
@@ -36,6 +37,7 @@ export async function runScheduledMaintenance(env: Env) {
         env.DB.prepare("DELETE FROM github_setup_states WHERE expires_at<=?1").bind(now),
       ]);
       await pruneD1Totp(env.DB,now);
+      await wakeDueAgentRuns(env,now);
       if (env.SCHEDULER) await env.SCHEDULER.get(env.SCHEDULER.idFromName("global")).fetch("https://scheduler/wake", { method: "POST" });
       return;
     }

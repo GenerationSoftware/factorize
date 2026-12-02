@@ -17,6 +17,12 @@ const scopeDescriptions: Record<AccessScope, string> = {
   "integrations:write": "Create, configure, test, and remove integrations",
   "vms:read": "View VM permission grants",
   "vms:edit": "Grant, edit, and revoke VM permissions",
+  "agents:read": "View saved Agents and run history",
+  "agents:manage": "Create, edit, and archive saved Agents",
+  "agents:run": "Launch Agent runs",
+  "agents:respond": "Answer requests for Agent input",
+  "agents:cancel": "Cancel Agent runs",
+  "agents:assign": "Assign Agent workload roles and connections",
 };
 const allScopes = Object.keys(scopeDescriptions) as AccessScope[];
 

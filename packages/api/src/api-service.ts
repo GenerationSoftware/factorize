@@ -1,3 +1,4 @@
+import { AgentsService } from "./agents/application/agents-service";
 import { D1OidcRepository } from "./auth/storage/d1-oidc";
 import { inspectD1OAuthGrant } from "./access-control/storage/d1-oauth-installations";
 import { D1NativeAccounts } from "./auth/storage/d1-native-accounts";
@@ -34,6 +35,9 @@ import { ServiceError, publicValue } from "./service-contract";
 type Scope = (typeof AGENT_SCOPES)[number];
 
 export class ApiService {
+  get agents() {
+    return new AgentsService(this.env,this.auth,scope => this.authorize(scope),scope => this.authorizeOwnerSession(scope),this.ctx);
+  }
   get events() {
     return eventsFor(this.env, this.auth, scope => this.authorize(scope));
   }

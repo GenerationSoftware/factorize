@@ -4,6 +4,7 @@ import { triggerInputSchema, fireTriggerInputSchema, triggerConditionsTestSchema
 
 import document from "./api-document.json";
 
+import { agentRoutes } from "./agents/api/rest";
 import { integrationRoutes } from "./integrations/api/rest";
 import { authRoutes } from "./auth/api/rest";
 import { triggerRoutes } from "./triggers/api/rest";
@@ -29,6 +30,7 @@ export const API_ROUTES: RouteContract[] = [
   ...triggerRoutes,
   ...vmGrantRoutes,
   ...portableRoutes,
+  ...agentRoutes,
 ];
 
 export const API_OPERATIONS = API_ROUTES.map(
