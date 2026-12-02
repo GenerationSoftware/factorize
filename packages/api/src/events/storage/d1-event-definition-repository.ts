@@ -8,6 +8,8 @@ type Definition = {
   description: string;
   current_revision: number;
   payload_schema: string;
+  enrichment: string | null;
+  enrichment_pause_reason: string | null;
   created_at: number;
   updated_at: number;
   trigger_count: number;
@@ -25,15 +27,24 @@ type Occurrence = {
   source_identity: string;
 };
 
+const lookupIntegrationsAvailable = (enrichment:string,authority:string) => `NOT EXISTS(
+  SELECT 1 FROM json_each(${enrichment},'$.extraDataUrls') step WHERE NOT EXISTS(
+    SELECT 1 FROM agent_integrations i WHERE i.tenant_id=?1 AND i.id=step.value->>'integration'
+      AND i.available=1 AND i.policy<>'disabled' AND EXISTS(SELECT 1 FROM json_each(${authority},'$.scopes')
+        WHERE value='integration:'||i.id||':'||i.epoch)))`;
+
 const timestamp = (value: number) => new Date(value).toISOString();
-const definitions = `SELECT d.*,r.payload_schema
+const definitions = `SELECT d.*,r.payload_schema,r.enrichment,r.enrichment_pause_reason
   FROM event_definitions d JOIN event_definition_revisions r
     ON (r.tenant_id,r.definition_id,r.revision)=(d.tenant_id,d.id,d.current_revision)`;
 
 function present(row: Definition) {
   return {
     id: row.id, name: row.name, description: row.description, revision: row.current_revision,
-    payloadSchema: JSON.parse(row.payload_schema), createdAt: timestamp(row.created_at), updatedAt: timestamp(row.updated_at),
+    payloadSchema: JSON.parse(row.payload_schema),
+    ...(row.enrichment ? { enrichment: JSON.parse(row.enrichment) } : {}),
+    ...(row.enrichment_pause_reason ? { enrichmentPauseReason: row.enrichment_pause_reason } : {}),
+    createdAt: timestamp(row.created_at), updatedAt: timestamp(row.updated_at),
   };
 }
 
@@ -71,16 +82,24 @@ export class D1EventDefinitions {
 
   async create(input: EventDefinitionInput) {
     const id = crypto.randomUUID(), now = Date.now();
+    const enrichment=input.enrichment?JSON.stringify(input.enrichment):null;
+    const authority=input.evaluatorAuthority?JSON.stringify(input.evaluatorAuthority):null;
     const [created, , saved] = await this.db.batch<Definition>([
       this.db.prepare(`INSERT INTO event_definitions(tenant_id,id,name,description,current_revision,created_at,updated_at)
-        VALUES(?1,?2,?3,?4,1,?5,?5) ON CONFLICT (tenant_id,name) DO NOTHING`)
-        .bind(this.tenantId,id,input.name,input.description ?? "",now),
-      this.db.prepare(`INSERT INTO event_definition_revisions(tenant_id,definition_id,revision,payload_schema)
-        SELECT tenant_id,id,1,?3 FROM event_definitions WHERE tenant_id=?1 AND id=?2`)
-        .bind(this.tenantId,id,JSON.stringify(input.payloadSchema ?? { type: "object" })),
+        SELECT ?1,?2,?3,?4,1,?5,?5 WHERE ${lookupIntegrationsAvailable("?6","?7")}
+        ON CONFLICT (tenant_id,name) DO NOTHING`)
+        .bind(this.tenantId,id,input.name,input.description ?? "",now,enrichment,authority),
+      this.db.prepare(`INSERT INTO event_definition_revisions(tenant_id,definition_id,revision,payload_schema,enrichment,evaluator_authority)
+        SELECT tenant_id,id,1,?3,?4,?5 FROM event_definitions WHERE tenant_id=?1 AND id=?2`)
+        .bind(this.tenantId,id,JSON.stringify(input.payloadSchema ?? { type: "object" }),
+          enrichment,authority),
       this.getStatement(id),
     ]);
-    if (created.meta.changes === 0) throw new ServiceError(409, "conflict", "Event name is already in use.");
+    if(created.meta.changes===0){
+      if(input.enrichment?.extraDataUrls.length && !await this.db.prepare(`SELECT ?1 WHERE ${lookupIntegrationsAvailable("?2","?3")}`)
+        .bind(this.tenantId,enrichment,authority).first())throw new ServiceError(409,"conflict","An Event lookup integration changed. Reload the integration and retry.");
+      throw new ServiceError(409,"conflict","Event name is already in use.");
+    }
     return present(saved.results[0]);
   }
 
@@ -88,11 +107,16 @@ export class D1EventDefinitions {
     const revision = expectedRevision + 1;
     if (!Number.isSafeInteger(revision)) throw new EventDefinitionConflict();
     const [added,, saved] = await this.db.batch<Definition>([
-      this.db.prepare(`INSERT INTO event_definition_revisions(tenant_id,definition_id,revision,payload_schema)
-        SELECT tenant_id,id,?4,?5 FROM event_definitions WHERE tenant_id=?1 AND id=?2 AND current_revision=?3`)
-        .bind(this.tenantId,id,expectedRevision,revision,JSON.stringify(input.payloadSchema ?? { type: "object" })),
+      this.db.prepare(`INSERT INTO event_definition_revisions(tenant_id,definition_id,revision,payload_schema,enrichment,evaluator_authority,enrichment_pause_reason)
+        SELECT d.tenant_id,d.id,?4,?5,iif(?6,r.enrichment,?7),iif(?6,r.evaluator_authority,?8),iif(?6,r.enrichment_pause_reason,NULL)
+        FROM event_definitions d JOIN event_definition_revisions r ON (r.tenant_id,r.definition_id,r.revision)=(d.tenant_id,d.id,d.current_revision)
+        WHERE d.tenant_id=?1 AND d.id=?2 AND d.current_revision=?3 AND ${lookupIntegrationsAvailable("?7","?8")}`)
+        .bind(this.tenantId,id,expectedRevision,revision,JSON.stringify(input.payloadSchema ?? { type: "object" }),
+          Number(input.enrichment === undefined),input.enrichment ? JSON.stringify(input.enrichment) : null,
+          input.evaluatorAuthority ? JSON.stringify(input.evaluatorAuthority) : null),
       this.db.prepare(`UPDATE event_definitions SET current_revision=?4,name=?5,description=?6,updated_at=?7
-        WHERE tenant_id=?1 AND id=?2 AND current_revision=?3`)
+        WHERE tenant_id=?1 AND id=?2 AND current_revision=?3 AND EXISTS(SELECT 1 FROM event_definition_revisions
+          WHERE (tenant_id,definition_id,revision)=(?1,?2,?4))`)
         .bind(this.tenantId,id,expectedRevision,revision,input.name,input.description ?? "",Date.now()),
       this.getStatement(id),
     ]).catch(error => {
@@ -166,6 +190,18 @@ export class D1EventDefinitions {
       FROM event_occurrences WHERE tenant_id=?1 AND definition_id IN (SELECT value FROM json_each(?2))
     ) WHERE rank=1`).bind(this.tenantId,JSON.stringify(ids)).all<{definition_id:string;id:string}>();
     return results;
+  }
+
+  async enrichmentRuns(id:string) {
+    const {results}=await this.db.prepare(`SELECT id,trigger_id,created_at,steps,normalized_input,
+      iif(state='running' AND created_at<?3,'failed',state) AS state,
+      iif(state='running' AND created_at<?3,'evaluation',stage) AS stage,
+      iif(state='running' AND created_at<?3,'interrupted_no_retry',reason) AS reason
+      FROM event_enrichment_runs WHERE tenant_id=?1 AND definition_id=?2 ORDER BY created_at DESC,id LIMIT 50`)
+      .bind(this.tenantId,id,Date.now()-30_000).all<{id:string;trigger_id:string;created_at:number;state:string;
+        stage:string|null;reason:string|null;steps:string;normalized_input:string|null}>();
+    return results.map(row=>({...row,created_at:new Date(row.created_at),steps:JSON.parse(row.steps),
+      normalized_input:row.normalized_input?JSON.parse(row.normalized_input):null}));
   }
 
   async deliveryDiagnostics(id: string) {

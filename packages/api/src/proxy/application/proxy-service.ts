@@ -1,3 +1,4 @@
+import { D1AgentIntegrations } from "../storage/d1-agent-integrations";
 import { AgentApiService, listAgentPolicies } from "./agent-api";
 import { ProxyPayloads, createPayloadInput, appendPayloadInput, finalizePayloadInput, attachmentInput } from "./proxy-payloads";
 import { ProxyOperations, operationRef, operationRead } from "./proxy-operations";
@@ -55,8 +56,12 @@ export class ProxyService {
   async updateApiPolicy(id: string, input: unknown) {
     await this.authorizeOwnerSession("integrations:write");
     integrationRef.parse(id); const parsed = apiPolicyInput.parse(input);
-    const updated = await databaseFor(this.env).pool.query("UPDATE app.agent_integrations SET policy=$3 WHERE tenant_id=$1 AND id=$2 AND revision=$4 RETURNING id", [this.auth.tenantId,id,parsed.policy,parsed.expectedRevision]);
-    if (!updated.rowCount) throw new ServiceError(409,"stale_policy","Integration policy changed or is unavailable. Reload before updating.");
+    const tenantId = this.auth.tenantId;
+    const updated = this.env.DB ? await new D1AgentIntegrations(this.env.DB, tenantId).updatePolicy(id, parsed.policy, parsed.expectedRevision)
+      : (await databaseFor(this.env).pool.query(
+        "UPDATE app.agent_integrations SET policy=$3 WHERE tenant_id=$1 AND id=$2 AND revision=$4 RETURNING id",
+        [tenantId,id,parsed.policy,parsed.expectedRevision])).rows[0];
+    if (!updated) throw new ServiceError(409,"stale_policy","Integration policy changed or is unavailable. Reload before updating.");
     return this.listApiPolicies();
   }
 }

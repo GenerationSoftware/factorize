@@ -1,6 +1,13 @@
+import { attachmentRequest } from "../src/portable/application/session";
+import { digest } from "../src/portable/application/grants";
+import { processProxyOperation } from "../src/proxy/application/proxy-operations";
+import { cloudflareCredential, cloudflareOAuthCallback } from "../src/integrations/providers/cloudflare-oauth";
+import { xOAuthCallback } from "../src/integrations/providers/x-oauth-callback";
+import { signSession } from "../src/auth/application/session";
+import { D1AwsConnections } from "../src/integrations/storage/d1-aws-connections";
 import { githubInstallations } from "../src/credentials/storage/d1-github-installations";
 import { processD1GitHubVerifications } from "../src/triggers/application/d1-webhook-service";
-import { createHmac,generateKeyPairSync } from "node:crypto";
+import { createHmac,generateKeyPairSync,sign } from "node:crypto";
 import { Hono } from "hono";
 import type { BrowserRouter } from "../src/runtime/browser-router";
 import { providerConnections } from "../src/credentials/storage/d1-provider-connections";
@@ -37,7 +44,7 @@ beforeEach(async () => {
     workers: [{ config: {
       name: "d1-pilot",
       compatibilityDate: "2026-09-10",
-      env: { DB: { type: "d1", id: "factorize-d1-pilot" } },
+      env: { DB: { type: "d1", id: "factorize-d1-pilot" }, ARTIFACTS: { type: "r2", name: "d1-proxy-test" } },
       manifest: {
         mainModule: "pilot.js",
         modules: { "pilot.js": { type: "esm", contents: "export default {};" } },
@@ -64,7 +71,7 @@ async function seedEvent() {
     db.prepare("INSERT INTO auth_users (id,email,email_verified) VALUES ('user','delivery@example.test',1)"),
     db.prepare("INSERT INTO native_accounts (user_id,tenant_id,username,password_hash) VALUES ('user','team','delivery','unused')"),
     db.prepare("INSERT INTO event_definitions(tenant_id,id,name,current_revision) VALUES ('team','definition','test',1)"),
-    db.prepare(`INSERT INTO event_definition_revisions VALUES ('team','definition',1,'{"type":"object"}')`),
+    db.prepare(`INSERT INTO event_definition_revisions(tenant_id,definition_id,revision,payload_schema) VALUES ('team','definition',1,'{"type":"object"}')`),
     db.prepare("INSERT INTO triggers(tenant_id,id,event_definition_id,revision,enabled) VALUES ('team','trigger','definition',1,1)"),
     db.prepare(`INSERT INTO oauth_installations(tenant_id,user_id,id,client_id,active_grant_id,active_session_version,selected_scopes,active_scopes,revoked_at) VALUES
       ('team','user','installation','client','grant',0,'["triggers:read"]','["triggers:read"]',NULL),
@@ -589,7 +596,7 @@ it("verifies and delivers D1 webhooks with ACK recovery, cooldown and exact repl
     db.prepare("INSERT INTO auth_users(id,email,email_verified) VALUES (?,'subscriber@example.test',1)").bind(userId),
     db.prepare("INSERT INTO native_accounts(user_id,tenant_id,username,password_hash) VALUES (?,?,'subscriber','unused')").bind(userId,tenantId),
     db.prepare("INSERT INTO event_definitions(tenant_id,id,name,current_revision) VALUES (?,?,'subscription-event',1)").bind(tenantId,eventId),
-    db.prepare(`INSERT INTO event_definition_revisions VALUES (?,?,1,'{"type":"object"}')`).bind(tenantId,eventId),
+    db.prepare(`INSERT INTO event_definition_revisions(tenant_id,definition_id,revision,payload_schema) VALUES (?,?,1,'{"type":"object"}')`).bind(tenantId,eventId),
     db.prepare("INSERT INTO triggers(tenant_id,id,event_definition_id,revision,enabled) VALUES (?,?,?,1,1)").bind(tenantId,triggerId,eventId),
     db.prepare(`INSERT INTO oauth_installations(
       tenant_id,user_id,id,client_id,active_grant_id,active_session_version,selected_scopes,active_scopes)
@@ -870,4 +877,256 @@ it("registers D1 apps and issues one-time OIDC codes and refresh tokens", async 
   expect((await protocol("/userinfo",bearer(refreshed.access_token))).status).toBe(401);
   expect((await protocol("/userinfo",bearer(issued.access_token))).status).toBe(401);
   await expect(dispatch()).rejects.toMatchObject({status:401});
+});
+
+it("stores and removes exe.dev, Amp, and Fly connections in D1 through REST", async () => {
+  await seedEvent();
+  const origin = "https://factorize.test";
+  const env = { DB: db, APP_ORIGIN: origin, SESSION_SIGNING_SECRET: "fixture-secret", CREDENTIAL_ENCRYPTION_KEY: btoa("k".repeat(32)) } as Env;
+  const auth: OAuthProps = {
+    tenantId: "team", userId: "user", sessionVersion: 0, authMethod: "session",
+    scopes: ["integrations:read", "integrations:write"],
+  };
+  const rest = async (path: string, method = "GET", body?: object) => {
+    const url = new URL("/api/v1" + path, origin);
+    const request = new Request(url, { method, headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const response = await dispatchRest(request, url, env, auth, principal => new ApiService(env, principal));
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const { connectionId: exeId } = await rest("/integrations/exe", "PUT", { apiToken: "private-exe-token" }) as { connectionId: string };
+  const { connectionId: ampId } = await rest("/integrations/amp", "PUT", { accessToken: "private-amp-token", project: "old" }) as { connectionId: string };
+  await rest("/integrations/amp", "PUT", { connectionId: ampId, project: "updated" });
+  expect(await rest("/exe-connections")).toEqual([{ connectionId: exeId, credentialStatus: "connected" }]);
+  expect(await rest("/integrations")).toMatchObject({
+    ampConnections: [{ connectionId: ampId, project: "updated" }],
+    exeConnections: [{ connectionId: exeId, credentialStatus: "connected" }],
+  });
+  const fly = { organizationSlug: "test", organizationName: "Test Org" };
+  await providerConnections(env, "team").put("fly", { ...fly, token: "private-fly-token" });
+  expect(await rest("/fly/connection")).toEqual({ connection: fly });
+  expect(await rest("/fly/connection", "DELETE")).toEqual({ deleted: true });
+  expect(await rest("/fly/connection", "DELETE")).toEqual({ deleted: false });
+  expect(await rest("/integrations/exe/" + exeId, "DELETE")).toMatchObject({ deleted: true });
+  expect(await rest("/integrations/amp/" + ampId, "DELETE")).toMatchObject({ deleted: true });
+  expect(await rest("/integrations")).toMatchObject({ ampConnections: [], exeConnections: [] });
+});
+
+function integrationFixtures() {
+  const origin = "https://factorize.test";
+  const env = {
+    DB: db, APP_ORIGIN: origin, SESSION_SIGNING_SECRET: "fixture-secret", CREDENTIAL_ENCRYPTION_KEY: btoa("k".repeat(32)),
+  } as Env;
+  const auth: OAuthProps = { tenantId: "team", userId: "user", sessionVersion: 0, authMethod: "session",
+    scopes: ["integrations:read", "integrations:write"] };
+  const rest = (path: string, method = "GET", body?: object) => {
+    const url = new URL("/api/v1" + path, origin);
+    const request = new Request(url, { method, headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    return dispatchRest(request, url, env, auth, principal => new ApiService(env, principal));
+  };
+  const browserCookie = async () => "factorize_session=" + await signSession({
+    ...auth, email: "delivery@example.test", exp: Math.floor(Date.now() / 1000) + 3600,
+  }, env.SESSION_SIGNING_SECRET);
+  return { env, auth, rest, origin, browserCookie };
+}
+
+it("preserves D1 bearer revisions and retries and isolates AWS grants", async () => {
+  await seedEvent();
+  const { env, rest } = integrationFixtures();
+  const id = crypto.randomUUID();
+  const input = { id, name: "Bearer fixture", origin: "https://example.net", description: null,
+    expectedRevision: 0, idempotencyKey: crypto.randomUUID(), token: "private-token" };
+  const requests = await Promise.all([rest("/integrations/bearer", "POST", input), rest("/integrations/bearer", "POST", input)]);
+  expect(requests.map(response => response.status)).toEqual([201, 201]);
+  const writes = await Promise.all(requests.map(response => response.json<{ revision: number; duplicate: boolean }>()));
+  expect(writes.map(write => write.duplicate).sort()).toEqual([false, true]);
+  expect(writes.map(write => write.revision)).toEqual([1, 1]);
+  const result = await (await rest("/integrations/bearer")).json();
+  expect(result).toMatchObject({ revision: 1, integrations: [{ id, name: input.name }] });
+  expect(JSON.stringify(result)).not.toContain(input.token);
+  const path = "/integrations/bearer/" + id, removal = { expectedRevision: 1, idempotencyKey: crypto.randomUUID() };
+  expect(await (await rest(path, "DELETE", removal)).json()).toEqual({ id, deleted: true, revision: 2, duplicate: false });
+  expect(await (await rest(path, "DELETE", removal)).json()).toEqual({ id, deleted: true, revision: 2, duplicate: true });
+  expect(await (await rest("/integrations/bearer")).json()).toEqual({ revision: 2, integrations: [] });
+
+  const repository = new D1AwsConnections(env.DB!, "team", "user");
+  const aws = await repository.create("AWS fixture", "us-east-1");
+  expect(await (await rest("/integrations/aws")).json()).toMatchObject({ connections: [{ id: aws.id }] });
+  const arn = "arn:aws:iam::123456789012:role/fixture";
+  expect(await repository.activate(aws.id, aws.revision, arn)).toMatchObject({ revision: 1, roleArn: arn });
+  expect(await repository.allow(aws.id, 1, "revoked", 0)).toBeNull();
+  expect(await repository.allow(aws.id, 1, "installation", 0)).toMatchObject({ revision: 2 });
+  expect(await repository.getForGrant(aws.id, "installation", "wrong-grant", 0)).toBeNull();
+  expect(await repository.getForGrant(aws.id, "installation", "grant", 0)).toMatchObject({ roleArn: arn });
+  await env.DB!.prepare("UPDATE oauth_installations SET revoked_at=1 WHERE id='installation'").run();
+  expect(await repository.getForGrant(aws.id, "installation", "grant", 0)).toBeNull();
+});
+
+it("completes Cloudflare and X D1 OAuth callbacks once and lists project metadata", async () => {
+  await seedEvent();
+  const { env, rest, origin, browserCookie } = integrationFixtures();
+  Object.assign(env, { CLOUDFLARE_OAUTH_CLIENT_ID: "fixture", CLOUDFLARE_OAUTH_CLIENT_SECRET: "private-fixture", CLOUDFLARE_OAUTH_DEFAULT_SCOPES: "fixture" });
+  const browser = await browserCookie();
+  const cfStart = await rest("/integrations/cloudflare/authorize", "POST");
+  expect(cfStart.status).toBe(200);
+  const { authorizationUrl: cfUrl } = await cfStart.json<{ authorizationUrl: string }>();
+  const cfState = new URL(cfUrl).searchParams.get("state");
+  const cfCallback = () => cloudflareOAuthCallback(new Request(origin + "/oauth/cloudflare/callback?code=fixture&state=" + cfState, {
+    headers: { Cookie: browser + "; " + cfStart.headers.get("Set-Cookie")!.split(";", 1)[0] },
+  }), env);
+  const id = crypto.randomUUID();
+  const scopes = ["tweet.read", "users.read", "offline.access"];
+  const xCreate = await rest("/x/connections", "POST", { id, name: "X fixture", clientId: "fixture", clientSecret: "secret", scopes });
+  expect(xCreate.status).toBe(201);
+  const xStart = await rest("/x/connections/" + id + "/authorize", "POST", {});
+  const { authorizationUrl: xUrl } = await xStart.json<{ authorizationUrl: string }>();
+  const xState = new URL(xUrl).searchParams.get("state");
+  const xCallback = () => xOAuthCallback(new Request(origin + "/oauth/x/callback?" + new URLSearchParams({ code: "fixture", state: xState! }), {
+    headers: { Cookie: browser + "; " + xStart.headers.get("Set-Cookie")!.split(";", 1)[0] },
+  }), env);
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+    const uri = new URL(String(input));
+    if (uri.hostname === "dash.cloudflare.com") return Response.json({ access_token: "cf-secret", refresh_token: "cf-refresh", expires_in: 3600, token_type: "Bearer" });
+    if (uri.pathname.endsWith("/token")) return Response.json({ access_token: "x-secret", refresh_token: "x-refresh", expires_in: 3600, scope: scopes.join(" ") });
+    if (uri.pathname === "/2/users/me") return Response.json({ data: { id: "42", username: "example" } });
+    throw new Error("Unexpected fixture request: " + uri);
+  });
+  try {
+    const callbacks = await Promise.all([cfCallback(), cfCallback()]);
+    expect(callbacks.map(response => new URL(response.headers.get("Location")!).searchParams.get("cloudflare")).sort()).toEqual(["connected", "expired"]);
+    const cf = await (await rest("/integrations/cloudflare")).json<{ connections: { id: string }[] }>();
+    const cfId = cf.connections[0]!.id;
+    expect(await cloudflareCredential(env, "team", cfId, "/accounts")).toMatchObject({ credential: "cf-secret" });
+    expect((await rest("/integrations/cloudflare/" + cfId, "DELETE")).status).toBe(200);
+    await expect(cloudflareCredential(env, "team", cfId, "/accounts")).rejects.toMatchObject({ status: 401 });
+    expect(new URL((await xCallback()).headers.get("Location")!).searchParams.get("x")).toBe("connected");
+    expect(new URL((await xCallback()).headers.get("Location")!).searchParams.get("x")).toBe("expired");
+    expect(await (await rest("/x/connections")).json()).toMatchObject({ connections: [{ id, status: "connected", accountHandle: "example" }] });
+  } finally { fetchMock.mockRestore(); }
+  await providerConnections(env, "team").put("hetzner", { name: "Hetzner fixture", token: "private", revision: crypto.randomUUID() });
+  expect(await (await rest("/hetzner/connection")).json()).toEqual({ connection: { name: "Hetzner fixture" } });
+});
+
+it("fences D1 proxy requests and retained bytes on integration permission changes", async () => {
+  await seedEvent();
+  const { env, auth, rest } = integrationFixtures();
+  env.PROXY_ARTIFACTS = await runtime.getR2Bucket("ARTIFACTS") as unknown as R2Bucket;
+  env.SCHEDULER = { idFromName: (name: string) => name, get: () => ({
+    fetch: async () => Response.json({ scheduled: true }),
+  }) } as unknown as Env["SCHEDULER"];
+  const id = crypto.randomUUID();
+  await rest("/integrations/bearer", "POST", { id, name: "Proxy fixture", origin: "https://api.example.net",
+    description: null, expectedRevision: 0, idempotencyKey: crypto.randomUUID(), token: "proxy-fixture-secret" });
+  const { integrations: [rule] } = await (await rest("/integration-api-policies")).json<{
+    integrations: [{ id: string; requiredScope: string; revision: number }];
+  }>();
+  const scopes = ["proxy:use", rule.requiredScope];
+  await db.prepare("UPDATE oauth_installations SET active_scopes=?1,selected_scopes=?1 WHERE id='installation'")
+    .bind(JSON.stringify(scopes)).run();
+  const api = new ApiService(env, { ...auth, authMethod: "oauth", scopes, oauthInstallationId: "installation",
+    oauthGrantId: "grant", oauthClientId: "client", oauthExpiresAt: Date.now() / 1000 + 300 });
+  expect(await api.proxy.getApiReflection()).toMatchObject({ integrations: [{ id: rule.id, access: "granted" }] });
+
+  const payload = await api.proxy.createProxyPayload({ name: "staged.txt", mediaType: "text/plain" });
+  const input = { handle: payload.handle, offset: 0, body: "hello", encoding: "utf8" };
+  await Promise.all([api.proxy.appendProxyPayload(input), api.proxy.appendProxyPayload(input)]);
+  expect(await api.proxy.finalizeProxyPayload({ handle: payload.handle })).toMatchObject({ state: "ready", size: 5 });
+
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (!String(input).startsWith("https://api.example.net/")) throw new Error("Unexpected fixture URL");
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer proxy-fixture-secret");
+    return Response.json({ response: "fixture" });
+  });
+  try {
+    const request = { integration: rule.id, method: "POST", path: "/test", bodySource: { kind: "payload", handle: payload.handle },
+      idempotencyKey: crypto.randomUUID() };
+    const operation = await api.proxy.startApiOperation(request);
+    expect((await api.proxy.startApiOperation(request)).operationId).toBe(operation.operationId);
+    await processProxyOperation(env, "team", operation.operationId);
+    await processProxyOperation(env, "team", operation.operationId);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const stored = await api.proxy.getApiOperation({ operationId: operation.operationId });
+    expect(stored).toMatchObject({ state: "complete", status: 200 });
+    const response = await api.proxy.readApiResponse({ handle: stored.responseHandle, offset: 0 });
+    expect(Buffer.from(response.body, "base64").toString()).toBe('{"response":"fixture"}');
+    expect((await rest("/integration-api-policies/" + rule.id, "PUT", { policy: "disabled", expectedRevision: rule.revision })).status).toBe(200);
+    await expect(api.proxy.readApiResponse({ handle: stored.responseHandle, offset: 0 })).rejects.toMatchObject({ status: 403 });
+    await expect(api.proxy.requestApi({ ...request, method: "GET", bodySource: undefined })).rejects.toMatchObject({ status: 403 });
+  } finally { fetchMock.mockRestore(); }
+});
+
+it("redeems a D1 workload proof once and invalidates its live grant on revocation", async () => {
+  const { env, origin } = integrationFixtures();
+  const tenantId=crypto.randomUUID(),userId=crypto.randomUUID(),workload=crypto.randomUUID();
+  await db.batch([
+    db.prepare("INSERT INTO tenants(id) VALUES (?1)").bind(tenantId),
+    db.prepare("INSERT INTO auth_users(id,email,email_verified) VALUES (?1,'portable@example.test',1)").bind(userId),
+    db.prepare("INSERT INTO native_accounts(user_id,tenant_id,username,password_hash) VALUES (?1,?2,'portable-fixture','unused')")
+      .bind(userId,tenantId),
+  ]);
+  const owner=new ApiService(env,{tenantId,userId,authMethod:"session",sessionVersion:0,scopes:["vms:edit","triggers:read","integrations:read","integrations:write"]});
+  const target=await owner.ssh.addTarget({name:"Test",address:"93.184.216.34",username:"factorize",
+    hostFingerprint:"SHA256:"+"A".repeat(43)});
+  expect(await owner.ssh.listTargets()).toEqual({targets:[target]});
+  expect(await owner.ssh.removeTarget(target.id)).toEqual({deleted:true});
+  const {grantId}=await owner.portableGrants.create({workload,permissions:{scopes:["triggers:read"]}});
+  const issued=await owner.portableGrants.enroll(grantId);
+  const pair=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+  const {kty,crv,x,y}=pair.publicKey.export({format:"jwk"});
+  const part=(value:object)=>Buffer.from(JSON.stringify(value)).toString("base64url");
+  const signed=(action:string,seq:number,body:object)=>{
+    const url=origin+"/api/v1/workloads/"+action, bytes=JSON.stringify(body);
+    const content=part({typ:"factorize-attachment+jwt",alg:"ES256"})+"."+part({
+      tenant:tenantId,attachment:issued.attachment,workload,seq,iat:Math.floor(Date.now()/1000),htu:url,htm:"POST",body:digest(bytes),
+    });
+    return new Request(url,{method:"POST",body:bytes,headers:{
+      "X-Factorize-Attachment-Proof":content+"."+sign("sha256",Buffer.from(content),{key:pair.privateKey,dsaEncoding:"ieee-p1363"}).toString("base64url"),
+    }});
+  };
+  const dispatch=async()=>new Response(null,{status:500});
+  const redemption={secret:issued.secret,key:{kty,crv,x,y}};
+  const attempts=await Promise.all([attachmentRequest(env,signed("redeem",0,redemption),dispatch),
+    attachmentRequest(env,signed("redeem",0,redemption),dispatch)]);
+  expect(attempts.map(response=>response.status).sort()).toEqual([200,401]);
+  expect((await attachmentRequest(env,signed("heartbeat",1,{}),dispatch)).status).toBe(200);
+  await owner.portableGrants.revoke(grantId);
+  expect((await attachmentRequest(env,signed("heartbeat",2,{}),dispatch)).status).toBe(401);
+});
+
+it("runs D1 event enrichment once and previews and atomically removes its dependencies", async () => {
+  await seedEvent();
+  const {env,auth,rest}=integrationFixtures();
+  const id=crypto.randomUUID();
+  await rest("/integrations/bearer","POST",{id,name:"Lookup fixture",origin:"https://api.example.net",
+    description:null,expectedRevision:0,idempotencyKey:crypto.randomUUID(),token:"private"});
+  const {integrations:[rule]}=await (await rest("/integration-api-policies")).json<{integrations:[{id:string;requiredScope:string}]}>();
+  const scopes=["triggers:read","triggers:write","proxy:use",rule.requiredScope];
+  env.OAUTH_PROVIDER={listUserGrants:async()=>({items:[{id:"grant",userId:"user",clientId:"client",scope:scopes,metadata:{tenantId:"team"}}]})} as unknown as Env["OAUTH_PROVIDER"];
+  await db.prepare("UPDATE oauth_installations SET active_scopes=?1,selected_scopes=?1 WHERE id='installation'").bind(JSON.stringify(scopes)).run();
+  const api=new ApiService(env,{...auth,authMethod:"oauth",scopes,oauthInstallationId:"installation",
+    oauthGrantId:"grant",oauthClientId:"client",oauthExpiresAt:Date.now()/1000+300});
+  const event=await api.events.createEvent({name:"enriched",enrichment:{
+    rule:"lookups.result.active == `true`",
+    extraDataUrls:[{name:"result",integration:rule.id,method:"GET",path:"/lookup/{{input.name}}"}],
+  }});
+  const trigger=await api.triggers.createTrigger({name:"enrichment-trigger",eventId:event.id,sources:[],inputMapping:{name:"name"}});
+  const fetchMock=vi.spyOn(globalThis,"fetch").mockResolvedValue(Response.json({active:true}));
+  try{
+    const input={data:{name:"fixture"},idempotencyKey:"same-delivery"};
+    const result=await api.triggers.fireTrigger(trigger.id,input);
+    expect(result).toMatchObject({duplicate:false});
+    expect(result.occurrenceId).toBeTruthy();
+    expect(await api.triggers.fireTrigger(trigger.id,input)).toEqual({...result,duplicate:true});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await api.events.listEnrichmentRuns(event.id)).toMatchObject([{state:"matched",input:{name:"fixture"}}]);
+    const owner=new ApiService(env,auth);
+    const target={kind:"bearer",id};
+    const preview=await owner.integrations.previewIntegrationRemoval(target);
+    expect(preview).toMatchObject({needsConfirmation:true,lookups:[{eventId:event.id,name:"result"}],clients:[{id:"installation"}]});
+    await expect(owner.integrations.confirmIntegrationRemoval({...target,fingerprint:preview.fingerprint,confirmImpact:false}))
+      .rejects.toMatchObject({status:409});
+    expect(await owner.integrations.confirmIntegrationRemoval({...target,fingerprint:preview.fingerprint,confirmImpact:true}))
+      .toEqual({deleted:true});
+    expect(await api.events.getEvent(event.id)).toMatchObject({revision:2,enrichment:{extraDataUrls:[]},enrichmentPauseReason:"integration_removed"});
+  }finally{fetchMock.mockRestore();}
 });

@@ -67,7 +67,6 @@ export class ApiService {
   get proxy() {
     return new ProxyService(this.env, this.auth, scope => this.authorize(scope), scope => this.authorizeOwnerSession(scope));
   }
-  get usesD1() { return !!this.env.DB; }
   authorizationDuration = 0;
   constructor(private env: Env, private auth: OAuthProps, private ctx?: ExecutionContext) {}
 

@@ -1,10 +1,8 @@
-import { signingConfig } from "../../config/runtime";
 import { Buffer } from "node:buffer";
 import { createPublicKey, verify } from "node:crypto";
 import { z } from "zod";
 import { AgentApiError } from "../../proxy/api/agent-api-error";
-import { databaseFor } from "../../postgres/database";
-import { FlyConnectionRepository } from "../../credentials/storage/fly-connection-repository";
+import { flyConnections } from "../../credentials/storage/fly-connection-repository";
 import type { VmGrant, VmIdentityBinding, VmProvider } from "../storage/vm-grant-repository";
 import type { Env } from "../../types";
 import { discoverVendorIssuerTrust, verifyVendorMachineIdentity } from "../domain/vm-oidc";
@@ -56,7 +54,7 @@ printf %s "$response" | openssl base64 -A
 
 export async function flyVmGrantProvider(env: Env, grant: Pick<VmGrant, "id" | "tenant_id" | "provider_kind" | "vm" | "vm_app">) {
   requireVmGrantProvider(grant.provider_kind);
-  const repo = new FlyConnectionRepository(databaseFor(env), grant.tenant_id, signingConfig(env).credentialKey);
+  const repo = flyConnections(env, grant.tenant_id);
   const [connection, token] = await Promise.all([repo.get(), repo.token()]);
   if (!connection || !token) throw unavailable();
 

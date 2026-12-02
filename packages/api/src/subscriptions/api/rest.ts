@@ -26,4 +26,4 @@ export const subscriptionRoutes = [
     },
   }, (service, { params, query }) => service.subscriptions.listSubscriptionOccurrences(params.subscriptionId, query.limit, query.cursor),
   { ownerSession: true, parameters: z.object({ subscriptionId: eventSubscriptionId }), query: occurrenceSummaryQuery }),
-].map((operation): RouteContract => ({ ...operation, d1Ready:true }));
+] satisfies RouteContract[];

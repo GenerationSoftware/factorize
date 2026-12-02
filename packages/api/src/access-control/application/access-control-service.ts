@@ -3,7 +3,7 @@ import { teamPermissionPreferences } from "../storage/team-permission-preference
 import { lockIntegrationTopology } from "../../integrations/storage/integration-removal-topology";
 
 import { lockOAuthPolicy } from "./oauth-reconnect";
-import { integrationForScope } from "../domain/scopes";
+import { integrationForScope, integrationScopePattern } from "../domain/scopes";
 import { installationScopes, listLegacyOAuthGrants, listOAuthInstallations, materializeLegacyOAuthInstallation } from "./oauth-installations";
 import { deleteMcpGrantSubscriptions, lockMcpEventGrant } from "../../subscriptions/storage/mcp-event-outbox";
 
@@ -30,6 +30,19 @@ export class AccessControlService {
   async renameMcpClient(input: unknown) {
     const { name } = clientNameInput.parse(input);
     if (this.auth.authMethod !== "oauth" || !this.auth.oauthGrantId) throw new ServiceError(403, "forbidden", "An OAuth connection is required.");
+    if (this.env.DB) {
+      const {tenantId,userId,sessionVersion,oauthGrantId,oauthInstallationId,oauthClientId,oauthExpiresAt}=this.auth;
+      if (!oauthInstallationId || !oauthClientId || !oauthExpiresAt || oauthExpiresAt<=Date.now()/1000) {
+        throw new ServiceError(403,"forbidden","An active OAuth connection is required.");
+      }
+      const updated=await this.env.DB.prepare(`UPDATE oauth_installations AS i SET display_name=?7
+        WHERE (tenant_id,user_id,id,active_grant_id,client_id,active_session_version)=(?1,?2,?3,?4,?5,?6)
+          AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM native_accounts a JOIN auth_users u ON u.id=a.user_id
+            WHERE (a.tenant_id,a.user_id,a.session_version)=(?1,?2,?6) AND u.email_verified=1)
+        RETURNING id`).bind(tenantId,userId,oauthInstallationId,oauthGrantId,oauthClientId,sessionVersion,name).first();
+      if (!updated) throw new ServiceError(403,"forbidden","An active OAuth connection is required.");
+      return {name};
+    }
     await databaseFor(this.env).transaction(async sql => {
       const id = this.auth.oauthInstallationId ?? this.auth.oauthGrantId!;
       await lockIntegrationTopology(sql,this.auth.tenantId);
@@ -66,13 +79,24 @@ export class AccessControlService {
     await this.authorizeOwnerSession("team:read");
     const tenant = this.auth.tenantId;
     if (this.env.DB) {
-      const { results } = await this.env.DB.prepare("SELECT scope,enabled FROM team_permission_defaults WHERE tenant_id=?1")
-        .bind(tenant).all<{scope:string;enabled:number}>();
-      const saved = new Map(results.map(row=>[row.scope,row.enabled===1]));
-      return publicValue(teamPermissionList,d1OAuthScopes.map(scope=>({
-        scope,name:scope,isDefault:saved.get(scope) ?? scope==="triggers:read",integrationId:null,kind:null,
-        credentialId:null,preferenceSet:true,available:true,
-      })));
+      const [defaults, { integrations }] = await Promise.all([
+        this.env.DB.prepare("SELECT scope,enabled FROM team_permission_defaults WHERE tenant_id=?1")
+          .bind(tenant).all<{scope:string;enabled:number}>(),
+        listAgentPolicies(this.env, tenant),
+      ]);
+      const saved = new Map(defaults.results.map(row=>[row.scope,row.enabled===1]));
+      return publicValue(teamPermissionList, [
+        ...d1OAuthScopes.map(scope=>({
+          scope,name:scope,isDefault:saved.get(scope) ?? scope==="triggers:read",integrationId:null,kind:null,
+          credentialId:null,preferenceSet:true,available:true,
+        })),
+        ...integrations.map(row => {
+          const key = permissionKey(row.requiredScope);
+          return { scope: row.requiredScope, name: row.name, integrationId: row.id, kind: row.kind,
+            credentialId: row.credentialId, available: row.available && row.policy !== "disabled",
+            isDefault: saved.get(key) === true, preferenceSet: saved.has(key) };
+        }),
+      ]);
     }
     const [preferences, { integrations }] = await Promise.all([
       teamPermissionPreferences(databaseFor(this.env).pool, tenant), listAgentPolicies(this.env, tenant),
@@ -93,9 +117,14 @@ export class AccessControlService {
     const { scope, isDefault } = teamPermissionUpdate.parse(input);
     const tenant = this.auth.tenantId;
     if (this.env.DB) {
-      if (!d1OAuthScopes.includes(scope)) throw new ServiceError(409,"conflict","Permission is unavailable.");
-      await this.env.DB.prepare(`INSERT INTO team_permission_defaults VALUES (?1,?2,?3)
-        ON CONFLICT(tenant_id,scope) DO UPDATE SET enabled=excluded.enabled`).bind(tenant,scope,Number(isDefault)).run();
+      const match = integrationScopePattern.exec(scope);
+      if (!match && !d1OAuthScopes.includes(scope)) throw new ServiceError(409,"conflict","Permission is unavailable.");
+      const saved = await this.env.DB.prepare(`INSERT INTO team_permission_defaults(tenant_id,scope,enabled)
+        SELECT ?1,?2,?3 WHERE ?4 IS NULL OR EXISTS(SELECT 1 FROM agent_integrations
+          WHERE tenant_id=?1 AND id=?4 AND epoch=?5 AND available=1 AND policy<>'disabled')
+        ON CONFLICT(tenant_id,scope) DO UPDATE SET enabled=excluded.enabled RETURNING scope`)
+        .bind(tenant,permissionKey(scope),Number(isDefault),match?.[1] ?? null,match ? Number(match[2]) : null).first();
+      if (!saved) throw new ServiceError(409,"conflict","Integration availability changed. Reload permissions.");
       return {ok:true};
     }
     await databaseFor(this.env).transaction(async sql => {
@@ -116,20 +145,37 @@ export class AccessControlService {
     await this.authorizeOwnerSession("triggers:write");
     const edit = clientPermissionsUpdate.parse(input);
     if (this.env.DB) {
-      if (edit.integrationOverrides && Object.keys(edit.integrationOverrides).length) throw new ServiceError(409,"conflict","Integration permissions are unavailable.");
-      if (edit.scopes?.some(scope=>!d1OAuthScopes.includes(scope))) throw new ServiceError(409,"conflict","Permission is unavailable.");
-      const updated = await this.env.DB.prepare(`UPDATE oauth_installations SET
-        selected_scopes=CASE WHEN ?4 IS NOT NULL THEN ?4 ELSE
-          (SELECT json_group_array(value) FROM json_each(selected_scopes)
-            WHERE value NOT IN (SELECT value FROM json_each(?5))) END,
+      const { tenantId, userId } = this.auth;
+      const db = this.env.DB;
+      const current = await db.prepare(`SELECT selected_scopes,policy_revision FROM oauth_installations
+        WHERE (tenant_id,user_id,id)=(?1,?2,?3) AND revoked_at IS NULL`).bind(tenantId,userId,grantId)
+        .first<Pick<D1Installation,"selected_scopes"|"policy_revision">>();
+      const conflict = () => new ServiceError(409,"conflict","Connection permissions changed. Reload permissions.");
+      if (!current || (edit.expectedRevision !== undefined && current.policy_revision !== edit.expectedRevision)) throw conflict();
+      const saved = oauthScopesFromJson(current.selected_scopes);
+      let scopes = edit.scopes ?? saved.filter(scope => !edit.disabledScopes?.some(disabled=>disabled===scope));
+      const overrides = Object.entries(edit.integrationOverrides ?? {});
+      if (overrides.length) {
+        const { integrations } = await listAgentPolicies(this.env, tenantId);
+        for (const [id, approval] of overrides) {
+          const integration = integrations.find(row => row.id === id);
+          if (!integration || (approval !== false && approval !== integration.requiredScope)) throw conflict();
+          scopes = approval === false ? scopes.filter(scope => integrationForScope(scope) !== id) : [...scopes,approval];
+        }
+      }
+      const additions = [...new Set(scopes.filter(scope => !saved.includes(scope)))];
+      if (additions.some(scope => !d1OAuthScopes.includes(scope) && !integrationScopePattern.test(scope))) throw conflict();
+      const addedIntegrations = additions.filter(scope => integrationScopePattern.test(scope));
+      const updated = await db.prepare(`UPDATE oauth_installations SET selected_scopes=?4,
         active_scopes=(SELECT json_group_array(value) FROM json_each(active_scopes)
-          WHERE (?4 IS NOT NULL AND value IN (SELECT value FROM json_each(?4))) OR
-            (?4 IS NULL AND value NOT IN (SELECT value FROM json_each(?5)))),
+          WHERE value IN (SELECT value FROM json_each(?4))),
         policy_revision=policy_revision+1
-        WHERE (tenant_id,user_id,id)=(?1,?2,?3) AND revoked_at IS NULL AND (?6 IS NULL OR policy_revision=?6) RETURNING id`)
-        .bind(this.auth.tenantId,this.auth.userId,grantId,edit.scopes ? JSON.stringify([...new Set(edit.scopes)]) : null,
-          JSON.stringify(edit.disabledScopes ?? []),edit.expectedRevision ?? null).first();
-      if (!updated) throw new ServiceError(409,"conflict","Connection permissions changed. Reload permissions.");
+        WHERE (tenant_id,user_id,id)=(?1,?2,?3) AND revoked_at IS NULL AND policy_revision=?5
+        AND NOT EXISTS(SELECT 1 FROM json_each(?6) requested WHERE NOT EXISTS (
+          SELECT 1 FROM agent_integrations g WHERE g.tenant_id=?1 AND g.available=1 AND g.policy<>'disabled'
+            AND requested.value='integration:'||g.id||':'||g.epoch)) RETURNING id`)
+        .bind(tenantId,userId,grantId,JSON.stringify([...new Set(scopes)]),current.policy_revision,JSON.stringify(addedIntegrations)).first();
+      if (!updated) throw conflict();
       return {ok:true};
     }
     await databaseFor(this.env).transaction(async sql => {
@@ -166,13 +212,17 @@ export class AccessControlService {
       const { results } = await this.env.DB.prepare(`SELECT * FROM oauth_installations WHERE tenant_id=?1 AND user_id=?2
         AND revoked_at IS NULL AND active_grant_id IS NOT NULL ORDER BY created_at DESC,id`)
         .bind(this.auth.tenantId,this.auth.userId).all<D1Installation>();
+      const { integrations } = await listAgentPolicies(this.env, this.auth.tenantId);
+      const available = [...d1OAuthScopes, ...integrations.filter(row => row.available && row.policy !== "disabled").map(row => row.requiredScope)];
+      const liveScopes = new Set(integrations.filter(row => row.kind === "hetzner" && row.available && row.policy !== "disabled").map(row => row.requiredScope));
+      const scopeLabels = Object.fromEntries(integrations.map(row => [row.requiredScope, row.name + " integration access"]));
       return publicValue(z.array(authorizedClient),await Promise.all(results.map(async row => {
         const appName = (await this.env.OAUTH_PROVIDER!.lookupClient(row.client_id))?.clientName ?? row.client_id;
         const scopes = oauthScopesFromJson(row.selected_scopes);
         const credentialScopes = row.active_session_version===this.auth.sessionVersion
-          ? oauthScopesFromJson(row.active_scopes).filter(scope=>scopes.includes(scope)) : [];
+          ? oauthScopesFromJson(row.active_scopes).filter(scope=>scopes.includes(scope) && available.includes(scope)) : [];
         return {grantId:row.id,clientId:row.client_id,clientName:row.display_name ?? appName,appName,
-          availableScopes:d1OAuthScopes,scopes,credentialScopes,pendingScopes:scopes.filter(scope=>!credentialScopes.includes(scope)),
+          availableScopes:[...new Set([...available,...scopes])],scopeLabels,scopes,credentialScopes,pendingScopes:scopes.filter(scope=>!credentialScopes.includes(scope) && !liveScopes.has(scope)),
           revision:row.policy_revision,authorizationDate:new Date(row.created_at).toISOString(),expiresAt:null,lastUsedAt:null};
       })));
     }
@@ -251,7 +301,7 @@ export class AccessControlService {
 
   async listAccessTokens() { await this.authorizeOwnerSession("triggers:read"); return publicValue(z.array(accessToken), (await accessTokensFor(this.env, this.auth.tenantId).list()).map(token => ({ ...token, created_at: new Date(token.created_at).toISOString(), expires_at: new Date(token.expires_at).toISOString(), last_used_at: token.last_used_at ? new Date(token.last_used_at).toISOString() : null, revoked_at: token.revoked_at ? new Date(token.revoked_at).toISOString() : null, scopes: normalizeScopes(token.scopes) }))); }
 
-  async createAccessToken(input: any) { await this.authorizeOwnerSession("triggers:write"); const name = typeof input?.name === "string" ? input.name.trim() : "", requested: string[] = Array.isArray(input?.scopes) ? [...new Set<string>(input.scopes.filter((scope: unknown): scope is string => typeof scope === "string"))] : [], scopes = normalizeScopes(requested), expiryDays = Number(input?.expiryDays); if (!name || name.length > 100 || !requested.length || requested.some(scope => !ACCESS_SCOPES.includes(scope as any)) || !scopes.length || ![7, 30, 90].includes(expiryDays)) throw new ServiceError(400, "invalid_request", "A name, supported scopes, and expiryDays of 7, 30, or 90 are required."); if (this.env.DB && scopes.some(scope => scope !== "triggers:read" && scope !== "triggers:write")) throw new ServiceError(400, "invalid_request", "Only Event and Trigger permissions are available for API keys during the database migration."); const token = issueAccessToken(this.auth.tenantId), expiresAt = new Date(Date.now() + expiryDays * 86_400_000).toISOString(); const metadata = await accessTokensFor(this.env, this.auth.tenantId).create({ name, scopes, expiresAt, digest: await accessTokenDigest(token), userId: this.auth.userId, sessionVersion: this.auth.sessionVersion }); if (!metadata) throw new ServiceError(401, "invalid_token", "The owner session is no longer active."); return publicValue(createdAccessToken, JSON.parse(JSON.stringify({ ...metadata, token }))); }
+  async createAccessToken(input: any) { await this.authorizeOwnerSession("triggers:write"); const name = typeof input?.name === "string" ? input.name.trim() : "", requested: string[] = Array.isArray(input?.scopes) ? [...new Set<string>(input.scopes.filter((scope: unknown): scope is string => typeof scope === "string"))] : [], scopes = normalizeScopes(requested), expiryDays = Number(input?.expiryDays); if (!name || name.length > 100 || !requested.length || requested.some(scope => !ACCESS_SCOPES.includes(scope as any)) || !scopes.length || ![7, 30, 90].includes(expiryDays)) throw new ServiceError(400, "invalid_request", "A name, supported scopes, and expiryDays of 7, 30, or 90 are required."); const token = issueAccessToken(this.auth.tenantId), expiresAt = new Date(Date.now() + expiryDays * 86_400_000).toISOString(); const metadata = await accessTokensFor(this.env, this.auth.tenantId).create({ name, scopes, expiresAt, digest: await accessTokenDigest(token), userId: this.auth.userId, sessionVersion: this.auth.sessionVersion }); if (!metadata) throw new ServiceError(401, "invalid_token", "The owner session is no longer active."); return publicValue(createdAccessToken, JSON.parse(JSON.stringify({ ...metadata, token }))); }
 
   async revokeAccessToken(id: string) { await this.authorizeOwnerSession("triggers:write"); if (!await accessTokensFor(this.env, this.auth.tenantId).revoke(id)) throw new ServiceError(404, "not_found", "Access token not found"); return { revoked: true }; }
 }

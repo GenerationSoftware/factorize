@@ -130,7 +130,7 @@ export class TriggersService {
     const match = { tenantId: this.auth.tenantId, triggerId, triggerRevision: trigger.revision,
       sourceIdentity: `manual:${source.id}`, deduplicationKey, evidence: input.data ?? {} };
     if (this.env.DB && !trigger.enabled) throw new ServiceError(409, "operation_failed", "The Trigger is disabled");
-    const result = this.env.DB ? await recordD1MatchedEvent(this.env.DB, match)
+    const result = this.env.DB ? await recordD1MatchedEvent(this.env.DB, match,this.env)
       : await new EventMatchRepository(databaseFor(this.env), () => wakeMcpDeliveries(this.env), this.env)
         .match({ ...match, decision: "matched" });
     if (this.env.DB && result.occurrence && !result.duplicate) await wakeMcpDeliveries(this.env).catch(()=>{});

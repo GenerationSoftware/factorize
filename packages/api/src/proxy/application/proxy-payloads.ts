@@ -1,3 +1,4 @@
+import { D1ProxyPayloads, type ProxyPayload as Row } from "../storage/d1-proxy-payloads";
 import { proxyLimits } from "../../config/limits";
 import { appConfig } from "../../config/runtime";
 import {Buffer} from "node:buffer";
@@ -11,19 +12,25 @@ import {isPublicHttpsOrigin} from "../transport/public-address";
 import type {Env,OAuthProps} from "../../types";
 import {createPayloadInput,payloadRef,appendPayloadInput,finalizePayloadInput,attachmentInput,payloadReceipt,requestBodySource,multipartPart} from "../api/proxy-payload-contracts";
 export {createPayloadInput,payloadRef,appendPayloadInput,finalizePayloadInput,attachmentInput,payloadReceipt,requestBodySource,multipartPart} from "../api/proxy-payload-contracts";
-type Row={tenant_id:string;id:string;identity_id:string;owner_user_id:string;name:string;media_type:string;size:number;declared_size:number|null;state:"pending"|"uploading"|"finalizing"|"ready";sha256:string|null;expires_at:Date;lease_id:string|null};
 const fail=(status:number,code:string,message:string)=>new AgentApiError(status,code,message);
 export class ProxyPayloads {
- private db;
- constructor(private env:Env,private auth:OAuthProps){this.db=databaseFor(env);}
+ constructor(private env:Env,private auth:OAuthProps){}
+ private get db(){return databaseFor(this.env);}
+ private get d1(){return this.env.DB && new D1ProxyPayloads(this.env.DB,this.auth.tenantId);}
  private api(){return new AgentApiService(this.env,this.auth);}
- private async identity(){const identity=await this.api().identity();if(identity.kind==="oauth"&&(!this.auth.scopes.includes("proxy:use")||identity.policy.disabled_scopes.includes("proxy:use")))throw fail(403,"insufficient_scope","The proxy:use scope is required for request payloads.");return identity;}
+ private async identity(){const identity=await this.api().identity();if(identity.kind==="oauth"&&(!identity.scopes.includes("proxy:use")||identity.policy.disabled_scopes.includes("proxy:use")))throw fail(403,"insufficient_scope","The proxy:use scope is required for request payloads.");return identity;}
  private bucket(){if(!this.env.PROXY_ARTIFACTS)throw fail(503,"payload_unavailable","Artifact storage is unavailable.");return this.env.PROXY_ARTIFACTS;}
  private receipt(row:Row){return {handle:row.id,name:row.name,mediaType:row.media_type,size:row.size,state:row.state,sha256:row.sha256,expiresAt:row.expires_at.toISOString(),uploadUrl:`${appConfig(this.env).origin}/api/v1/proxy-payloads/${row.id}/bytes`,browserUploadUrl:`${appConfig(this.env).origin}/uploads/proxy/${row.id}`};}
  async authorized(id:string){
-  const row=(await this.db.pool.query<Row>("SELECT * FROM app.proxy_payloads WHERE tenant_id=$1 AND id=$2 AND expires_at>now()",[this.auth.tenantId,id])).rows[0];
+  const d1=this.d1;
+  const row=d1?await d1.find(id):(await this.db.pool.query<Row>("SELECT * FROM app.proxy_payloads WHERE tenant_id=$1 AND id=$2 AND expires_at>now()",[this.auth.tenantId,id])).rows[0];
   if(!row)throw fail(404,"not_found","Payload not found or expired.");
   if(this.auth.authMethod==="session"){
+   if(d1){
+    if(row.owner_user_id!==this.auth.userId || !await d1.browserMayUpload(this.auth.userId,this.auth.sessionVersion,row.identity_id))
+      throw fail(403,"forbidden","The originating connection was revoked or belongs to another identity.");
+    return row;
+   }
    const member=await new IdentityRepository(this.db,this.auth.tenantId).member(this.auth.userId);
    if(row.owner_user_id!==this.auth.userId||member?.role!=="owner"||member.sessionVersion!==this.auth.sessionVersion)throw fail(403,"forbidden","This upload belongs to another identity.");
    const owner=(await this.db.pool.query("SELECT revoked_at FROM app.agent_identities WHERE tenant_id=$1 AND id=$2",[row.tenant_id,row.identity_id])).rows[0];if(!owner||owner.revoked_at)throw fail(403,"forbidden","The originating connection was revoked.");
@@ -32,12 +39,37 @@ export class ProxyPayloads {
  }
  async create(input:z.infer<typeof createPayloadInput>){
   const value=createPayloadInput.parse(input),identity=await this.identity();this.bucket();
-  const row=(await this.db.pool.query<Row>("INSERT INTO app.proxy_payloads(tenant_id,id,identity_id,owner_user_id,name,media_type,declared_size) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *",[this.auth.tenantId,crypto.randomUUID(),identity.id,this.auth.userId,value.name,value.mediaType,value.byteSize??null])).rows[0];
+  const d1=this.d1;
+  const row=d1?await d1.create(identity.id,this.auth.userId,value.name,value.mediaType,value.byteSize??null)
+    :(await this.db.pool.query<Row>("INSERT INTO app.proxy_payloads(tenant_id,id,identity_id,owner_user_id,name,media_type,declared_size) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *",[this.auth.tenantId,crypto.randomUUID(),identity.id,this.auth.userId,value.name,value.mediaType,value.byteSize??null])).rows[0];
   if(this.env.SCHEDULER)await this.env.SCHEDULER.get(this.env.SCHEDULER.idFromName("global")).fetch("https://scheduler/wake",{method:"POST"});return this.receipt(row);
  }
  async get(id:string){return this.receipt(await this.authorized(id));}
  private async appendBytes(id:string,offset:number,bytes:Uint8Array,lease?:string){
-  await this.authorized(id);const hash=createHash("sha256").update(bytes).digest("hex");
+  const current=await this.authorized(id);const hash=createHash("sha256").update(bytes).digest("hex");
+  const d1=this.d1;
+  if(d1){
+   if(current.state!=="pending"&&!(current.state==="uploading"&&current.lease_id===lease))
+    throw fail(409,"payload_immutable","Payload is finalized or currently being uploaded.");
+   const previous=await d1.chunk(id,offset);
+   const accept=(stored:NonNullable<Awaited<ReturnType<D1ProxyPayloads["chunk"]>>>)=>{
+    if(stored.byte_size!==bytes.length||stored.sha256!==hash)throw fail(409,"chunk_conflict","A different chunk already occupies this offset.");
+   };
+   if(previous){accept(previous);return this.get(id);}
+   if(offset!==current.size)throw fail(409,"invalid_offset","Append at the returned payload size; chunks must be contiguous.");
+   if(offset+bytes.length>proxyLimits.requestBytes||current.declared_size!==null&&offset+bytes.length>current.declared_size)
+    throw fail(413,"request_too_large","Upload exceeds its declared size or fixed 32 MiB limit.");
+   if(!bytes.length)return this.receipt(current);
+   const key=`proxy-payloads/${current.tenant_id}/${id}/${offset}-${hash}`;
+   await this.bucket().put(key,bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength) as ArrayBuffer);
+   await this.authorized(id);
+   if(!await d1.append(id,offset,bytes.length,hash,key,lease??null)){
+    const stored=await d1.chunk(id,offset);
+    if(!stored)throw fail(409,"invalid_offset","The payload changed during upload. Reload before appending.");
+    accept(stored);
+   }
+   return this.get(id);
+  }
   await this.db.transaction(async client=>{
    const row=(await client.query<Row>("SELECT * FROM app.proxy_payloads WHERE tenant_id=$1 AND id=$2 AND expires_at>now() FOR UPDATE",[this.auth.tenantId,id])).rows[0];if(!row)throw fail(404,"not_found","Payload expired.");
    if(row.state!=="pending"&&!(row.state==="uploading"&&row.lease_id===lease))throw fail(409,"payload_immutable","Payload is finalized or currently being uploaded.");
@@ -59,22 +91,43 @@ export class ProxyPayloads {
   let offset=0;const self=this;
   return new ReadableStream<Uint8Array>({async pull(controller){
    await self.authorized(row.id);if(offset>=row.size){controller.close();return;}
-   const chunk=(await self.db.pool.query("SELECT byte_size,object_key FROM app.proxy_payload_chunks WHERE tenant_id=$1 AND payload_id=$2 AND byte_offset=$3",[row.tenant_id,row.id,offset])).rows[0];
+   const d1=self.d1;
+   const chunk=d1?await d1.chunk(row.id,offset):(await self.db.pool.query("SELECT byte_size,object_key FROM app.proxy_payload_chunks WHERE tenant_id=$1 AND payload_id=$2 AND byte_offset=$3",[row.tenant_id,row.id,offset])).rows[0];
    if(!chunk)throw fail(503,"payload_incomplete","Stored payload is incomplete.");const object=await self.bucket().get(chunk.object_key);if(!object)throw fail(503,"payload_unavailable","Stored payload bytes are unavailable.");const bytes=new Uint8Array(await object.arrayBuffer());if(bytes.length!==chunk.byte_size)throw fail(503,"payload_incomplete","Stored chunk is incomplete.");offset+=bytes.length;controller.enqueue(bytes);
   }});
  }
  async finalize(input:z.infer<typeof finalizePayloadInput>,lease?:string){
   const value=finalizePayloadInput.parse(input);let row=await this.authorized(value.handle);if(row.state==="ready"){if(value.sha256&&value.sha256!==row.sha256)throw fail(409,"checksum_mismatch","Payload checksum differs.");return this.receipt(row);}
+  const d1=this.d1;
+  if(d1){
+   const claim=lease??crypto.randomUUID();
+   const staging=await d1.startFinalization(row.id,claim);
+   if(!staging)throw fail(409,"payload_incomplete","Upload must finish before finalization.");
+   try{
+    const hash=createHash("sha256"),reader=this.source(staging).getReader();
+    for(;;){const next=await reader.read();if(next.done)break;hash.update(next.value);}
+    const sha=hash.digest("hex");
+    if(value.sha256&&value.sha256!==sha)throw fail(400,"checksum_mismatch","Upload checksum does not match.");
+    await this.authorized(staging.id);
+    if(!await d1.finishFinalization(staging.id,claim,sha))throw fail(409,"payload_incomplete","The upload changed during finalization.");
+    return this.get(staging.id);
+   }catch(error){await d1.release(staging.id,claim);throw error;}
+  }
   row=(await this.db.pool.query<Row>("UPDATE app.proxy_payloads SET state='finalizing' WHERE tenant_id=$1 AND id=$2 AND (state='pending' OR state='uploading' AND lease_id=$3) AND (declared_size IS NULL OR size=declared_size) RETURNING *",[row.tenant_id,row.id,lease??null])).rows[0];if(!row)throw fail(409,"payload_incomplete","Upload must finish before finalization.");
   try{const hash=createHash("sha256"),reader=this.source(row).getReader();for(;;){const next=await reader.read();if(next.done)break;hash.update(next.value);}const sha=hash.digest("hex");if(value.sha256&&value.sha256!==sha)throw fail(400,"checksum_mismatch","Upload checksum does not match.");await this.authorized(row.id);await this.db.pool.query("UPDATE app.proxy_payloads SET state='ready',sha256=$3,lease_id=NULL,lease_expires_at=NULL WHERE tenant_id=$1 AND id=$2 AND state='finalizing'",[row.tenant_id,row.id,sha]);return this.get(row.id);
   }catch(error){await this.db.pool.query("UPDATE app.proxy_payloads SET state='pending' WHERE tenant_id=$1 AND id=$2 AND state='finalizing'",[row.tenant_id,row.id]);throw error;}
  }
  async upload(id:string,request:Request){
   const row=await this.authorized(id);if(row.state==="ready"){await request.body?.cancel();return this.receipt(row);}const lease=crypto.randomUUID();
-  const claim=await this.db.pool.query("UPDATE app.proxy_payloads SET state='uploading',lease_id=$3,lease_expires_at=now()+interval '5 minutes' WHERE tenant_id=$1 AND id=$2 AND state='pending' AND size=0 RETURNING id",[row.tenant_id,id,lease]);if(!claim.rowCount)throw fail(409,"upload_in_progress","Upload is active or partially staged; append at its current offset.");
-  if(!request.body){await this.db.pool.query("UPDATE app.proxy_payloads SET state='pending' WHERE tenant_id=$1 AND id=$2",[row.tenant_id,id]);return this.finalize({handle:id},lease);}
+  const d1=this.d1;
+  const claim=d1?await d1.claimUpload(id,lease):(await this.db.pool.query("UPDATE app.proxy_payloads SET state='uploading',lease_id=$3,lease_expires_at=now()+interval '5 minutes' WHERE tenant_id=$1 AND id=$2 AND state='pending' AND size=0 RETURNING id",[row.tenant_id,id,lease])).rows[0];
+  if(!claim)throw fail(409,"upload_in_progress","Upload is active or partially staged; append at its current offset.");
+  if(!request.body){
+   if(!d1)await this.db.pool.query("UPDATE app.proxy_payloads SET state='pending' WHERE tenant_id=$1 AND id=$2",[row.tenant_id,id]);
+   return this.finalize({handle:id},lease);
+  }
   const reader=request.body.getReader();let offset=0;
-  try{for(;;){const next=await reader.read();if(next.done)break;if(offset+next.value.length>proxyLimits.requestBytes||row.declared_size!==null&&offset+next.value.length>row.declared_size)throw fail(413,"request_too_large","Upload exceeds its declared size or fixed 32 MiB limit.");for(let at=0;at<next.value.length;at+=65536){const bytes=next.value.subarray(at,at+65536);await this.appendBytes(id,offset,bytes,lease);offset+=bytes.length;}}return await this.finalize({handle:id},lease);}catch(error){void reader.cancel().catch(()=>{});await this.db.pool.query("UPDATE app.proxy_payloads SET state='pending',lease_id=NULL,lease_expires_at=NULL WHERE tenant_id=$1 AND id=$2 AND lease_id=$3",[row.tenant_id,id,lease]);throw error;}
+  try{for(;;){const next=await reader.read();if(next.done)break;if(offset+next.value.length>proxyLimits.requestBytes||row.declared_size!==null&&offset+next.value.length>row.declared_size)throw fail(413,"request_too_large","Upload exceeds its declared size or fixed 32 MiB limit.");for(let at=0;at<next.value.length;at+=65536){const bytes=next.value.subarray(at,at+65536);await this.appendBytes(id,offset,bytes,lease);offset+=bytes.length;}}return await this.finalize({handle:id},lease);}catch(error){void reader.cancel().catch(()=>{});if(d1)await d1.release(id,lease);else await this.db.pool.query("UPDATE app.proxy_payloads SET state='pending',lease_id=NULL,lease_expires_at=NULL WHERE tenant_id=$1 AND id=$2 AND lease_id=$3",[row.tenant_id,id,lease]);throw error;}
  }
  async importAttachment(input:z.infer<typeof attachmentInput>){
   await this.identity();const {file}=attachmentInput.parse(input),url=new URL(file.download_url);
@@ -102,9 +155,22 @@ export class ProxyPayloads {
  }
 }
 export async function cleanupProxyPayloads(env:Env){
- if(!env.PROXY_ARTIFACTS)return;const db=databaseFor(env),rows=(await db.pool.query("SELECT tenant_id,id FROM app.proxy_payloads WHERE expires_at<now() LIMIT 50")).rows;
- for(const row of rows){let cursor:string|undefined;do{const page=await env.PROXY_ARTIFACTS.list({prefix:`proxy-payloads/${row.tenant_id}/${row.id}/`,cursor});if(page.objects.length)await env.PROXY_ARTIFACTS.delete(page.objects.map(object=>object.key));cursor=page.truncated?page.cursor:undefined;}while(cursor);await db.pool.query("DELETE FROM app.proxy_payloads WHERE tenant_id=$1 AND id=$2 AND expires_at<now()",[row.tenant_id,row.id]);}
- await db.pool.query("UPDATE app.proxy_payloads SET state='pending',lease_id=NULL,lease_expires_at=NULL WHERE state='uploading' AND lease_expires_at<now()");
+ if(!env.PROXY_ARTIFACTS)return;
+ const now=Date.now();
+ const rows=env.DB?(await env.DB.prepare("SELECT tenant_id,id FROM proxy_payloads WHERE expires_at<=?1 LIMIT 50").bind(now).all<{tenant_id:string;id:string}>()).results
+   :(await databaseFor(env).pool.query("SELECT tenant_id,id FROM app.proxy_payloads WHERE expires_at<now() LIMIT 50")).rows;
+ for(const row of rows){
+  let cursor:string|undefined;
+  do{
+   const page=await env.PROXY_ARTIFACTS.list({prefix:`proxy-payloads/${row.tenant_id}/${row.id}/`,cursor});
+   if(page.objects.length)await env.PROXY_ARTIFACTS.delete(page.objects.map(object=>object.key));
+   cursor=page.truncated?page.cursor:undefined;
+  }while(cursor);
+  if(env.DB)await env.DB.prepare("DELETE FROM proxy_payloads WHERE tenant_id=?1 AND id=?2 AND expires_at<=?3").bind(row.tenant_id,row.id,now).run();
+  else await databaseFor(env).pool.query("DELETE FROM app.proxy_payloads WHERE tenant_id=$1 AND id=$2 AND expires_at<now()",[row.tenant_id,row.id]);
+ }
+ if(env.DB)await env.DB.prepare("UPDATE proxy_payloads SET state='pending',lease_id=NULL,lease_expires_at=NULL WHERE state IN ('uploading','finalizing') AND lease_expires_at<=?1").bind(now).run();
+ else await databaseFor(env).pool.query("UPDATE app.proxy_payloads SET state='pending',lease_id=NULL,lease_expires_at=NULL WHERE state='uploading' AND lease_expires_at<now()");
 }
 export async function proxyRequestBody(env:Env,auth:OAuthProps,input:{body?:string;encoding:"utf8"|"base64";bodySource?:z.infer<typeof requestBodySource>;multipart?:z.infer<typeof multipartPart>[];headers:Record<string,string>}){
  const payloads=new ProxyPayloads(env,auth),headers={...input.headers};

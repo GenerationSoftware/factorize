@@ -1,3 +1,4 @@
+import { EnrichmentBudget } from "../../events/application/event-enrichment";
 import { githubInstallations } from "../../credentials/storage/d1-github-installations";
 import { githubHeaders, installationToken } from "../../integrations/providers/github";
 import { fetchWithoutRedirects } from "../../transport/http/fetch-without-redirects";
@@ -14,6 +15,7 @@ type Provider = "linear" | "clickup" | "github";
 type Candidate = { id:string;revision:number;source_id:string;config:string };
 
 export class D1WebhookService {
+  private enrichmentBudget=new EnrichmentBudget();
   constructor(private db:D1Database,private env:Env,private tenant:string) {}
 
   async linear(event:Record<string,unknown>,delivery:string) {
@@ -75,9 +77,9 @@ export class D1WebhookService {
       const result = await recordD1MatchedEvent(this.db,{
         tenantId:this.tenant,triggerId:candidate.id,triggerRevision:candidate.revision,
         sourceIdentity:`${provider}:${candidate.source_id}`,deduplicationKey:match.deduplicationKey,evidence:match.payload,
-      });
-      await this.record(saved,candidate.id,result.duplicate?"duplicate":"accepted",
-        result.duplicate?"Webhook occurrence was already recorded.":"Event occurrence recorded.");
+      },this.env,this.enrichmentBudget);
+      await this.record(saved,candidate.id,result.duplicate?"duplicate":result.outcome==="matched"?"accepted":result.outcome,
+        result.duplicate?"Webhook was already evaluated.":result.outcome==="matched"?"Event occurrence recorded.":"Event enrichment did not produce an occurrence.");
     }
     await this.db.prepare(`UPDATE webhook_deliveries SET outcome='ignored',detail='Delivery did not match an enabled event.'
       WHERE tenant_id=?1 AND id=?2 AND outcome='received'`).bind(this.tenant,saved).run();
@@ -148,8 +150,9 @@ export class D1WebhookService {
       const result = await recordD1MatchedEvent(this.db,{
         tenantId:this.tenant,triggerId:row.trigger_id,triggerRevision:row.trigger_revision,
         sourceIdentity:`github:${row.source_id}`,deduplicationKey:match.deduplicationKey,evidence,
-      });
-      await finish(result.duplicate?"duplicate":"accepted",result.duplicate?"Verified occurrence was already recorded.":"Verified Event occurrence recorded.");
+      },this.env,this.enrichmentBudget);
+      await finish(result.duplicate?"duplicate":result.outcome==="matched"?"accepted":result.outcome,
+        result.duplicate?"Verified delivery was already evaluated.":result.outcome==="matched"?"Verified Event occurrence recorded.":"Event enrichment did not produce an occurrence.");
     } catch {
       await retry();
     }

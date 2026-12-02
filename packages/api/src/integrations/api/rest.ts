@@ -426,9 +426,4 @@ export const integrationRoutes = [
     (service, { params }) =>
       service.integrations.removeGitHubInstallation(Number(params.installationId)),
   ),
-].map((operation): RouteContract => ({
-  ...operation,
-  d1Ready: operation.path==="/api/v1/integrations" || operation.path.startsWith("/api/v1/integrations/removal/") || operation.path.startsWith("/api/v1/providers/linear/") ||
-    operation.path.startsWith("/api/v1/providers/clickup/") ||
-    operation.path.startsWith("/api/v1/providers/github/") || operation.path==="/api/v1/github-installations",
-}));
+] satisfies RouteContract[];

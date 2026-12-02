@@ -1,10 +1,9 @@
+import { xConnections } from "../../credentials/storage/d1-x-connections";
 import { fetchWithoutRedirects } from "../../transport/http/fetch-without-redirects";
 import { appConfig, signingConfig } from "../../config/runtime";
 import { requestCookie } from "../../auth/application/session";
-import { readBrowserSession } from "../../auth/application/browser-session";
-import { databaseFor } from "../../postgres/database";
-import { IdentityRepository } from "../../auth/storage/identity-repository";
-import { XAccountMismatchError, XConnectionRepository } from "../../credentials/storage/x-connection-repository";
+import { readBrowserOwner } from "../../auth/application/browser-session";
+import { XAccountMismatchError } from "../../credentials/storage/x-connection-repository";
 import { readXOAuthState } from "./x-oauth";
 import type { Env } from "../../types";
 
@@ -23,16 +22,13 @@ export async function xOAuthCallback(request: Request, env: Env): Promise<Respon
   const fail = (result: string) => {
     return new Response(null, { status: 303, headers: { Location: settings(env, result), ...clear } });
   };
-  const session = await readBrowserSession(request, env);
+  const session = await readBrowserOwner(request, env);
   if (!session) return fail("session_required");
-  const database = databaseFor(env), identities = new IdentityRepository(database, session.tenantId);
-  const member = await identities.member(session.userId);
-  if (member?.role !== "owner" || member.sessionVersion !== session.sessionVersion) return fail("session_required");
 
   const state = url.searchParams.get("state") ?? undefined;
   const verified = await readXOAuthState(state, requestCookie(request, cookie), session, signingConfig(env).sessionSecret);
   if (!verified) return fail("expired");
-  const repository = new XConnectionRepository(database, session.tenantId, signingConfig(env).credentialKey);
+  const repository = xConnections(env, session.tenantId);
   const attempt = await repository.consumeOAuthAttempt(verified.nonce);
   if (!attempt || attempt.userId !== session.userId || attempt.sessionVersion !== session.sessionVersion || attempt.connectionId !== verified.connectionId
     || JSON.stringify(attempt.scopes) !== JSON.stringify(verified.scopes)) return fail("expired");
@@ -61,6 +57,7 @@ export async function xOAuthCallback(request: Request, env: Env): Promise<Respon
     if (!meResponse.ok) throw new Error("identity_verification_failed");
     const me = await meResponse.json() as { data?: { id?: unknown; username?: unknown } };
     if (typeof me.data?.id !== "string" || typeof me.data.username !== "string" || !me.data.username) throw new Error("invalid_identity_response");
+    if (!await readBrowserOwner(request, env)) return fail("session_required");
     await repository.completeOAuth(verified.connectionId, {
       accessToken: token.access_token, refreshToken: token.refresh_token,
       expiresAt: new Date(Date.now() + token.expires_in * 1000).toISOString(), accountId: me.data.id,

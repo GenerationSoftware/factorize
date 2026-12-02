@@ -1,9 +1,11 @@
+import { hetznerConnections } from "../../credentials/storage/d1-hetzner-connection-repository";
+import { D1SshRecords } from "../../ssh/storage/d1-ssh-records";
 import { HetznerClientKeyRepository } from "../../credentials/storage/hetzner-client-key-repository";
 import { HetznerServerRequests } from "../storage/hetzner-server-requests";
 import { getOAuthInstallation } from "../../access-control/application/oauth-installations";
 import { provisionedSshUser } from "../providers/hetzner-cloud";
 import { z } from "zod";
-import { activeHetznerScope } from "./hetzner-access";
+import { activeD1HetznerScope, activeHetznerScope } from "./hetzner-access";
 import { signingConfig } from "../../config/runtime";
 import { HetznerConnectionRepository } from "../../credentials/storage/hetzner-connection-repository";
 import { HetznerSshRepository } from "../../credentials/storage/hetzner-ssh-repository";
@@ -22,7 +24,7 @@ const authority = z.discriminatedUnion("type", [
 ]);
 
 export const hetznerProbeRequest = z.strictObject({
-  tenantId: z.uuid(), ownerId: z.uuid(), authority, sessionVersion: z.number().int().positive(),
+  tenantId: z.uuid(), ownerId: z.uuid(), authority, sessionVersion: z.number().int().nonnegative(),
   serverId: hetznerServerId, version: z.uuid(),
 });
 
@@ -35,6 +37,7 @@ export class HetznerSshService {
   constructor(private env: Env, private auth: OAuthProps,
     private owner: (scope: "integrations:read" | "integrations:write") => Promise<void>) {}
 
+  private get d1() { return this.env.DB && new D1SshRecords(this.env.DB,this.env,this.auth.tenantId,this.auth.userId); }
   private database() { return databaseFor(this.env); }
   private get repository() {
     return new HetznerSshRepository(this.database(), this.auth.tenantId, signingConfig(this.env).credentialKey);
@@ -45,15 +48,17 @@ export class HetznerSshService {
 
   async list() {
     await this.owner("integrations:read");
-    return { servers: (await this.repository.listForOwner(this.auth.userId)).map(publicHost) };
+    const d1=this.d1;
+    return { servers: (d1 ? await d1.listHosts() : await this.repository.listForOwner(this.auth.userId)).map(publicHost) };
   }
 
   async enroll(input: unknown) {
     await this.owner("integrations:write");
     const enrollment = hetznerSshEnrollment.parse(input);
     const { tenantId, userId } = this.auth;
-    const selected = await new HetznerInventoryService(this.projects).targetForServer(enrollment.serverId);
+    const selected = await new HetznerInventoryService(hetznerConnections(this.env,tenantId)).targetForServer(enrollment.serverId);
     if (!isPublicAddress(selected.ipv4)) throw new ServiceError(400, "ssh_public_address_required", "This server needs a public IPv4 address for SSH checks.");
+    if (this.env.DB) return this.enrollD1(this.env.DB,enrollment,selected);
     return this.database().transaction(async sql => {
       await lockIntegrationTopology(sql, tenantId);
       if ((await this.projects.get(sql))?.revision !== selected.connectionRevision) {
@@ -85,8 +90,39 @@ export class HetznerSshService {
     });
   }
 
+  private async enrollD1(db:D1Database,enrollment:z.infer<typeof hetznerSshEnrollment>,selected:{ipv4:string;connectionRevision:string}) {
+    const {tenantId,userId,sessionVersion}=this.auth;
+    const records=new D1SshRecords(db,this.env,tenantId,userId);
+    const changed=()=>new ServiceError(409,"hetzner_connection_changed","The Hetzner project changed. Select the server again.");
+    const stamp=await records.projectStamp(selected.connectionRevision);
+    if(!stamp)throw changed();
+    if(await records.getHost(enrollment.serverId))throw new ServiceError(409,"ssh_target_exists","Delete the existing SSH enrollment before replacing it.");
+    const provisioned=await db.prepare(`SELECT installation_id FROM hetzner_server_bindings
+      WHERE (tenant_id,owner_id,project_revision,server_id)=(?1,?2,?3,?4)`).bind(tenantId,userId,selected.connectionRevision,enrollment.serverId)
+      .first<string>("installation_id");
+    if(provisioned&&(enrollment.username!==provisionedSshUser||(enrollment.clientInstallationId&&enrollment.clientInstallationId!==provisioned))){
+      throw new ServiceError(400,"ssh_target_mismatch","Use the provisioned non-root account and the client that created this server.");
+    }
+    const clientInstallationId=provisioned??enrollment.clientInstallationId;
+    if(clientInstallationId && !await db.prepare(`SELECT id FROM oauth_installations WHERE
+      (tenant_id,user_id,id,active_session_version)=(?1,?2,?3,?4) AND active_grant_id IS NOT NULL AND revoked_at IS NULL`)
+      .bind(tenantId,userId,clientInstallationId,sessionVersion).first()){
+      throw new ServiceError(400,"ssh_client_not_authorized","Choose a current authorized OAuth client.");
+    }
+    const keys=clientInstallationId?await records.createClientKey(clientInstallationId,generateHetznerSshKey):generateHetznerSshKey();
+    const host={...enrollment,...(clientInstallationId?{clientInstallationId}:{}),...keys,
+      connectionRevision:selected.connectionRevision,ownerId:userId,version:crypto.randomUUID(),address:selected.ipv4};
+    if(!await records.addHost(host,stamp)) {
+      if(await records.getHost(enrollment.serverId))throw new ServiceError(409,"ssh_target_exists","Delete the existing SSH enrollment before replacing it.");
+      throw changed();
+    }
+    return publicHost(host);
+  }
+
   async delete(serverId: number) {
     await this.owner("integrations:write");
+    const d1=this.d1;
+    if(d1)return {deleted:await d1.removeHost(serverId)};
     return this.database().transaction(async sql => {
       await lockIntegrationTopology(sql, this.auth.tenantId);
       const host = await this.repository.get(serverId, sql);
@@ -109,15 +145,16 @@ export class HetznerSshService {
     const { authMethod, oauthInstallationId, oauthGrantId, oauthExpiresAt, tenantId, userId, sessionVersion } = this.auth;
     const forbidden = () => new ServiceError(403, "hetzner_not_authorized", "This client does not have Hetzner access.");
     if (authMethod !== "oauth" || !oauthInstallationId || !oauthGrantId || !oauthExpiresAt) throw forbidden();
-    const scope = await activeHetznerScope(this.database().pool, { tenantId, userId, sessionVersion, installationId: oauthInstallationId,
-      grantId: oauthGrantId, expiresAt: oauthExpiresAt });
+    const caller={tenantId,userId,sessionVersion,installationId:oauthInstallationId,grantId:oauthGrantId,expiresAt:oauthExpiresAt};
+    const scope=this.env.DB?await activeD1HetznerScope(this.env.DB,caller):await activeHetznerScope(this.database().pool,caller);
     if (!scope) throw forbidden();
     return { type: "oauth" as const, installationId: oauthInstallationId, grantId: oauthGrantId, expiresAt: oauthExpiresAt, scope };
   }
 
   private async check(serverId: number, principal: z.infer<typeof authority>) {
     const { tenantId, userId } = this.auth;
-    const host = await this.repository.get(serverId);
+    const d1=this.d1;
+    const host = d1 ? await d1.getHost(serverId) : await this.repository.get(serverId);
     if (!host || host.ownerId !== userId || (principal.type === "oauth" && host.clientInstallationId !== principal.installationId)) {
       throw new ServiceError(404, "ssh_target_not_found", "No SSH enrollment is available to this caller.");
     }

@@ -1,5 +1,4 @@
 import { D1EventDefinitions } from "./storage/d1-event-definition-repository";
-import { ServiceError } from "../service-contract";
 import type { AGENT_SCOPES } from "../access-control/domain/scopes";
 import { databaseFor } from "../postgres/database";
 import type { Env, OAuthProps } from "../types";
@@ -15,8 +14,8 @@ export function eventsFor(env: Env, auth: OAuthProps, authorize: (scope: (typeof
     return new EventsService({
       definitions: () => definitions,
       authorize,
-      authorizeEnrichment: async () => { throw new ServiceError(503, "unavailable", "Event enrichment is temporarily unavailable."); },
-      readEnrichmentRuns: async () => [],
+      authorizeEnrichment: config => authorizeEnrichment(env, auth, config),
+      readEnrichmentRuns: id => definitions.enrichmentRuns(id),
       readOccurrenceStates: ids => definitions.states(ids),
       readSummaries: (id, limit, cursor) => definitions.summaries(id, limit, cursor),
       authMethod: auth.authMethod,

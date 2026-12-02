@@ -17,7 +17,6 @@ export class AlarmCoordinator extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (request.method === "POST" && path === "/operation") {
-      if (this.env.DB) return new Response("Operations are unavailable.", { status: 503 });
       let input: any; try { input = await request.json(); } catch { return new Response("Invalid operation", { status: 400 }); }
       const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
       if (!uuid.test(input?.tenantId) || !uuid.test(input?.operationId)) return new Response("Invalid operation", { status: 400 });
@@ -37,13 +36,18 @@ export class AlarmCoordinator extends DurableObject<Env> {
   }
   async alarm(): Promise<void> {
     const operation = await this.ctx.storage.get<{ tenantId: string; operationId: string }>("operation");
+    if (operation) {
+      await processProxyOperation(this.eventEnv(), operation.tenantId, operation.operationId);
+      return;
+    }
     if (this.env.DB) {
-      if (operation) return;
       let delay = 60_000;
       try {
         const github = await processD1GitHubVerifications(this.env.DB,this.eventEnv());
-        const schedules = await processD1Schedules(this.env.DB);
+        const schedules = await processD1Schedules(this.env.DB,new Date(),this.eventEnv());
         const delivered = await dispatchD1McpEvents(this.env.DB,this.eventEnv());
+        await maintainProxyOperations(this.env);
+        await cleanupAgentResponses(this.env);
         delay = github || schedules || delivered===d1DeliveryBatchSize ? 100 :
           Math.min(await nextD1ScheduleDelay(this.env.DB),await nextD1DeliveryDelay(this.env.DB),await nextD1GitHubDelay(this.env.DB));
       } finally {
@@ -51,7 +55,6 @@ export class AlarmCoordinator extends DurableObject<Env> {
       }
       return;
     }
-    if (operation) { await processProxyOperation(this.env, operation.tenantId, operation.operationId); return; }
     let backlog = false;
     try {
       try {

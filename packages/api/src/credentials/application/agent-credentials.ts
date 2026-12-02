@@ -1,4 +1,5 @@
-import { HetznerConnectionRepository } from "../storage/hetzner-connection-repository";
+import { D1BearerConnections } from "../storage/d1-bearer-connections";
+import { hetznerConnections } from "../storage/d1-hetzner-connection-repository";
 import { AgentApiError } from "../../proxy/api/agent-api-error";
 import { appConfig, signingConfig } from "../../config/runtime";
 import { cloudflareCredential } from "../../integrations/providers/cloudflare-oauth";
@@ -8,14 +9,13 @@ import { CredentialRepository } from "../storage/credential-repository";
 import { resolveProviderCredentials } from "./provider-credentials";
 import type { OutboundCredential } from "../../proxy/transport/outbound-forwarder";
 import { CLICKUP_API_BASE } from "../../integrations/providers/clickup";
-import { ConnectionRepository } from "../storage/connection-repository";
-import { FlyConnectionRepository } from "../storage/fly-connection-repository";
+import { providerConnections } from "../storage/d1-provider-connections";
+import { flyConnections } from "../storage/fly-connection-repository";
 import { isPublicHttpsOrigin } from "../../proxy/transport/public-address";
 
 /** Only call after shared identity/grant authorization. No caller origin or secret. */
 export async function resolveAgentCredential(env: Env, tenantId: string, kind: string, credentialId: string, relativePath: string): Promise<OutboundCredential | null> {
   if (kind === "cloudflare") return cloudflareCredential(env, tenantId, credentialId, relativePath);
-  const database = databaseFor(env);
   if (kind === "hetzner") {
     if (credentialId !== "hetzner") return null;
     const origin = "https://api.hetzner.cloud";
@@ -27,19 +27,19 @@ export async function resolveAgentCredential(env: Env, tenantId: string, kind: s
     if (target.origin !== origin || !target.pathname.startsWith("/v1/")) {
       throw new AgentApiError(400, "invalid_request", "Use a relative Hetzner Cloud /v1/ API path.");
     }
-    const project = await new HetznerConnectionRepository(database, tenantId, signingConfig(env).credentialKey).get();
+    const project = await hetznerConnections(env, tenantId).get();
     if (!project) return null;
     return { origin, path: target.pathname + target.search, credential: project.token,
       requestHeaders: ["accept", "content-type", "if-match", "if-none-match"] };
   }
   if (kind === "fly") {
     if (credentialId !== "fly") return null;
-    const token = await new FlyConnectionRepository(database, tenantId, signingConfig(env).credentialKey).token();
+    const token = await flyConnections(env, tenantId).token();
     return token ? {origin: "https://api.machines.dev", path: relativePath, credential: token} : null;
   }
   if (kind === "exe" || kind === "amp" || kind === "clickup") {
     if (kind === "clickup" && credentialId !== "clickup") return null;
-    const connection = await new ConnectionRepository(database, tenantId, signingConfig(env).credentialKey)
+    const connection = await providerConnections(env, tenantId)
       .get<{apiToken?: string; accessToken?: string; apiBaseUrl?: string}>(kind === "clickup" ? kind : `${kind}:${credentialId}`);
     const credential = kind === "exe" ? connection?.apiToken : connection?.accessToken;
     if (!credential) return null;
@@ -67,13 +67,15 @@ export async function resolveAgentCredential(env: Env, tenantId: string, kind: s
   const linear = /^\/providers\/linear(\/.*)?$/.exec(path);
   let selected: OutboundCredential | null = null;
     if (bearer) {
-      const credential = await new CredentialRepository(database, tenantId, signingConfig(env).credentialKey).managedCredential(bearer[1]!, "bearer");
+      const key = signingConfig(env).credentialKey;
+      const credential = env.DB ? await new D1BearerConnections(env.DB, tenantId, key).managedCredential(bearer[1]!)
+        : await new CredentialRepository(databaseFor(env), tenantId, key).managedCredential(bearer[1]!, "bearer");
       if (!credential?.origin || !isPublicHttpsOrigin(credential.origin, appConfig(env).origin)) return null;
       selected = {origin: credential.origin, path: `${bearer[2] ?? "/"}${url.search}`, credential: credential.payload};
     } else if (github) {
       const installationId = Number(github[1]);
       if (!Number.isSafeInteger(installationId)) return null;
-      const resolved = await resolveProviderCredentials({database, env, tenantId: tenantId, githubInstallationIds: [installationId], linearSelected: false});
+      const resolved = await resolveProviderCredentials({env, tenantId, githubInstallationIds: [installationId], linearSelected: false});
       const credential = resolved.githubInstallations[0];
       if (!credential?.available || !credential.accessToken) return null;
       let suffix = github[2] ?? "/", origin = "https://api.github.com";
@@ -83,7 +85,7 @@ export async function resolveAgentCredential(env: Env, tenantId: string, kind: s
       else if (suffix.startsWith("/archive/")) { origin = "https://codeload.github.com"; suffix = suffix.slice(8); }
       selected = {origin, path: `${suffix}${url.search}`, credential: credential.accessToken, authorization: smart ? "github-git-basic" : "bearer"};
     } else if (linear) {
-      const resolved = await resolveProviderCredentials({database, env, tenantId: tenantId, githubInstallationIds: [], linearSelected: true});
+      const resolved = await resolveProviderCredentials({env, tenantId, githubInstallationIds: [], linearSelected: true});
       if (!resolved.linearConnection?.available || !resolved.linearConnection.accessToken) return null;
       selected = {origin: "https://api.linear.app", path: `${linear[1] ?? "/graphql"}${url.search}`, credential: resolved.linearConnection.accessToken};
     }
