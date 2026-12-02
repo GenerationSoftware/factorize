@@ -1,3 +1,4 @@
+import { D1OidcRepository } from "./auth/storage/d1-oidc";
 import { inspectD1OAuthGrant } from "./access-control/storage/d1-oauth-installations";
 import { D1NativeAccounts } from "./auth/storage/d1-native-accounts";
 import { PortableGrants } from "./portable/application/grants";
@@ -109,7 +110,11 @@ export class ApiService {
         const account = await new D1NativeAccounts(this.env.DB, this.env).identity(this.auth.userId);
         const oauthScopes = this.auth.authMethod === "oauth" && this.auth.oauthGrantId
           ? await inspectD1OAuthGrant(this.env.DB,this.auth,this.auth.oauthGrantId) : null;
+        const oidc = this.auth.authMethod === "access_token" && this.auth.oidcAccessDigest
+          ? await new D1OidcRepository(this.env.DB).access(this.auth.oidcAccessDigest) : null;
         const tokenActive = this.auth.authMethod === "session" || (this.auth.authMethod === "oauth" ? oauthScopes!==null :
+          this.auth.oidcAccessDigest ? oidc?.tenant_id === this.auth.tenantId && oidc.user_id === this.auth.userId &&
+            oidc.session_version === this.auth.sessionVersion && (!scope || oidc.scopes.includes(scope)) :
           !!this.auth.accessTokenId && await accessTokensFor(this.env,this.auth.tenantId).active(this.auth.accessTokenId));
         if (oauthScopes && scope && !oauthScopes.includes(scope)) throw new ServiceError(403,"insufficient_scope",`The ${scope} scope is required.`);
         if (!tokenActive || !account || account.tenant_id !== this.auth.tenantId || account.session_version !== this.auth.sessionVersion) {

@@ -854,7 +854,11 @@ it("registers D1 apps and issues one-time OIDC codes and refresh tokens", async 
   expect(await crypto.subtle.verify("RSASSA-PKCS1-v1_5",verifyKey,Buffer.from(signature,"base64url"),new TextEncoder().encode(header+"."+claims))).toBe(true);
   expect(JSON.parse(Buffer.from(claims,"base64url").toString())).toMatchObject({sub:userId,nonce:"nonce",email:"oidc@example.test"});
   const bearer=(value:string)=>({headers:{Authorization:"Bearer "+value}});
-  expect(await oidcApiAuth(paths("/api/v1/triggers",bearer(issued.access_token)),env)).toMatchObject({tenantId,scopes:["triggers:read"]});
+  const apiRequest=paths("/api/v1/triggers",bearer(issued.access_token));
+  const apiAuth=await oidcApiAuth(apiRequest,env);
+  expect(apiAuth).toMatchObject({tenantId,scopes:["triggers:read"]});
+  const dispatch=()=>dispatchRest(apiRequest,new URL(apiRequest.url),env,apiAuth,principal=>new ApiService(env,principal));
+  expect((await dispatch()).status).toBe(200);
   expect(await (await protocol("/userinfo",bearer(issued.access_token))).json()).toMatchObject({sub:userId,email:"oidc@example.test"});
   const renewal={grant_type:"refresh_token",refresh_token:issued.refresh_token,scope:"openid offline_access"};
   const renewals=await Promise.all([token(renewal),token(renewal)]);
@@ -865,4 +869,5 @@ it("registers D1 apps and issues one-time OIDC codes and refresh tokens", async 
   await owner.apps.revokeConnectedApp(connection.id);
   expect((await protocol("/userinfo",bearer(refreshed.access_token))).status).toBe(401);
   expect((await protocol("/userinfo",bearer(issued.access_token))).status).toBe(401);
+  await expect(dispatch()).rejects.toMatchObject({status:401});
 });

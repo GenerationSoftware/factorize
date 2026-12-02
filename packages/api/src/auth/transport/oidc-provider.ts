@@ -261,14 +261,18 @@ async function token(request: Request, env: Env) {
   });
 }
 
-async function access(request: Request, env: Env) {
+async function access(request: Request, env: Env): Promise<(Credential & {oidcAccessDigest?:string}) | null> {
   const credential = request.headers.get("Authorization")?.match(/^Bearer (fza_[A-Za-z0-9_-]{43})$/i)?.[1];
   if (!credential) return null;
-  if (env.DB) return new D1OidcRepository(env.DB).access(await accessTokenDigest(credential));
+  const digest = await accessTokenDigest(credential);
+  if (env.DB) {
+    const row = await new D1OidcRepository(env.DB).access(digest);
+    return row ? { ...row,oidcAccessDigest:digest } : null;
+  }
   const { rows: [row] } = await databaseFor(env).pool.query<Credential>(`SELECT ${identityColumns},t.scopes
     FROM app.oidc_tokens t JOIN app.oauth_app_connections c ON c.id=t.connection_id JOIN app.oauth_apps a ON a.id=c.app_id ${joinedMembership}
     WHERE t.access_digest=$1 AND t.access_expires_at>now() AND t.secret_version=a.secret_version AND ${credentialsActive}`,
-    [await accessTokenDigest(credential)]);
+    [digest]);
   return row ?? null;
 }
 
@@ -276,7 +280,8 @@ export async function oidcApiAuth(request: Request, env: Env): Promise<OAuthProp
   const row = await access(request, env);
   if (!row) return null;
   return { userId: row.user_id, tenantId: row.tenant_id, sessionVersion: row.session_version,
-    authMethod: "access_token", scopes: row.scopes.filter(scope => (ACCESS_SCOPES as readonly string[]).includes(scope)) };
+    authMethod: "access_token", scopes: row.scopes.filter(scope => (ACCESS_SCOPES as readonly string[]).includes(scope)),
+    ...(row.oidcAccessDigest ? { oidcAccessDigest:row.oidcAccessDigest } : {}) };
 }
 
 export async function oidcRequest(request: Request, env: Env): Promise<Response | null> {
