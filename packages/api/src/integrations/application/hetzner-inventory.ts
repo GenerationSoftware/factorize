@@ -5,7 +5,7 @@ import { createHetznerCloudClient, HetznerCloudError } from "../providers/hetzne
 import { reportIntegrationFailure } from "./diagnostics";
 
 export class HetznerInventoryService {
-  constructor(private connections: HetznerConnectionRepository) {}
+  constructor(private connections: Pick<HetznerConnectionRepository, "get" | "save" | "delete">) {}
 
   async connection() {
     const project = await this.connections.get();

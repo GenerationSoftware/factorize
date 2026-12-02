@@ -86,15 +86,15 @@ export function useAwsIntegration() {
   const status = <>{error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}</>;
   const connections = list.data?.connections ?? [];
   return {
-    count: connections.length, pending: list.isPending,
-    tile: <ProviderTile kind="aws" name="AWS" description="Run scripts through AWS-hosted MCP using a scoped IAM role." count={connections.length} onAdd={() => { clear(); setOpen(true); }} />,
+    count: connections.length, pending: list.isPending, loadError: list.error,
+    tile: <ProviderTile kind="aws" name="AWS" description="Run scripts through AWS-hosted MCP using a scoped IAM role." count={list.data ? connections.length : undefined} onAdd={() => { clear(); setOpen(true); }} />,
     rows: connections.map(connection => <IntegrationRow key={connection.id} kind="aws" credentialId={connection.id} name="AWS" detail={connection.name + " · " + connection.region}
       status={!connection.roleArn ? "Setup incomplete" : connection.oauthInstallationId ? "Use access assigned" : "Owner only"}
       actions={[
         { label: connection.roleArn ? "Manage AWS connection" : "Finish AWS setup", disabled: busy, onClick: () => { clear(); edit.mutate(connection.id); } },
         { label: "Delete", destructive: true, disabled: busy, onClick: () => { clear(); setRemove(connection); } },
       ]} />),
-    feedback: <>{list.isError && <p role="alert">{list.error.message}</p>}{!open && !remove && status}</>,
+    feedback: <>{!open && !remove && status}</>,
     dialog: <>
       {open && <Dialog title={setup ? "AWS connection · " + setup.connection.name : "Add AWS integration"} close={clear} busy={busy}>
         <div className="space-y-3">{status}

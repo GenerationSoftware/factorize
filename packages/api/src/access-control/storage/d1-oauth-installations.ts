@@ -1,6 +1,6 @@
 import type { OAuthProps } from "../../types";
 
-export const d1OAuthScopes = ["triggers:read", "triggers:write"];
+export const d1OAuthScopes = ["triggers:read", "triggers:write", "integrations:read", "integrations:write"];
 export type D1Installation = {
   id: string; tenant_id: string; user_id: string; client_id: string; redirect_uri: string;
   active_grant_id: string | null; active_session_version: number | null; selected_scopes: string; active_scopes: string;

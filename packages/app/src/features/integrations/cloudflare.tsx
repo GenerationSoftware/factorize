@@ -43,14 +43,14 @@ export function useCloudflareIntegration(remove: StartIntegrationRemoval, remova
   const feedback = <>
     {result === "failed" && <p role="alert">{cloudflareFailure(callback.get("cloudflare_error"))}</p>}
     {(result === "expired" || result === "denied") && <p role="alert">{cloudflareFailure(null)}</p>}
-    {status.error && <p role="alert">{status.error.message}</p>}
+
     {authorize.error && <p role="alert">{authorize.error.message}</p>}
   </>;
-  return { count, pending: status.isPending, feedback, dialog: null,
+  return { count, pending: status.isPending, loadError: status.error, feedback, dialog: null,
     rows: connections.map(row => <IntegrationRow key={row.id} kind="cloudflare" credentialId={row.id}
       name="Cloudflare" detail={row.name === "Cloudflare" ? "Permissions managed in Cloudflare" : row.name}
       status={row.reconnectRequired ? "Reconnect on Cloudflare to use this integration." : !row.connected ? "Needs attention" : undefined}
       actions={[{ label: "Reconnect Cloudflare", onClick: start }, { label: "Delete", destructive: true, disabled: removalBusy, onClick: () => remove({ kind: "cloudflare", id: row.id, name: row.name })}]} />),
-    tile: <ProviderTile kind="cloudflare" name="Cloudflare" description="Connect directly on Cloudflare to use its REST API." count={count} onAdd={start} />,
+    tile: <ProviderTile kind="cloudflare" name="Cloudflare" description="Connect directly on Cloudflare to use its REST API." count={status.data ? count : undefined} onAdd={start} />,
   };
 }

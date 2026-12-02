@@ -10,7 +10,7 @@ export class IntegrationIdempotencyConflictError extends Error { constructor() {
 export class IntegrationValidationError extends Error { constructor(message: string) {super(message); this.name="IntegrationValidationError";} }
 type StoredChange = {revision: string | number; operation: "upsert" | "delete"; record_id: string; kind: IntegrationKind; name: string; origin: string | null; description: string | null; encrypted_payload: string | null};
 function safeRevision(value: string | number): number { const revision=Number(value); if (!Number.isSafeInteger(revision) || revision<0) throw new Error("Stored integration revision exceeds supported range"); return revision; }
-function validate(change: IntegrationWrite): void {
+export function validateIntegrationWrite(change: IntegrationWrite): void {
   if (!Number.isSafeInteger(change.expectedRevision) || change.expectedRevision<0) throw new IntegrationValidationError("expectedRevision must be a non-negative safe integer");
   const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if (!uuid.test(change.id) || !uuid.test(change.idempotencyKey)) throw new IntegrationValidationError("id and idempotencyKey must be UUIDs");
@@ -34,7 +34,7 @@ export class CredentialRepository {
 
   /** Recognize an exact retry before collection-level create checks run. */
   async replay(input: IntegrationWrite): Promise<{ revision: number; duplicate: true } | null> {
-    validate(input);
+    validateIntegrationWrite(input);
     const { rows } = await this.database.pool.query<StoredChange>("SELECT revision,operation,record_id,kind,name,origin,description,encrypted_payload FROM app.integration_changes WHERE tenant_id=$1 AND idempotency_key=$2", [this.tenantId, input.idempotencyKey]);
     const row = rows[0];
     if (!row) return null;
@@ -61,7 +61,7 @@ export class CredentialRepository {
   }
 
   async write(input: IntegrationWrite, transaction?: DatabaseClient): Promise<{ revision: number; duplicate: boolean }> {
-    validate(input);
+    validateIntegrationWrite(input);
     const suppliedPayload = input.managedSecret !== undefined ? `${MANAGED_BEARER_PREFIX}${input.managedSecret}` : undefined;
     const encryptedPayload = input.operation === "upsert" ? await encrypt(suppliedPayload!, this.serverEncryptionKey) : null;
     const metadata = [input.id, input.kind, input.name, input.origin, input.description, input.operation, encryptedPayload];

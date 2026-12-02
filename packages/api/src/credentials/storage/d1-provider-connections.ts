@@ -18,6 +18,15 @@ class D1ProviderConnections {
     return value===null ? null : JSON.parse(await decrypt(value,this.key)) as T;
   }
 
+  async all(kinds: readonly string[] = []): Promise<Map<string, any>> {
+    const { results } = await this.db.prepare(`SELECT kind, encrypted_value FROM provider_connections
+      WHERE tenant_id=?1 AND (?2='[]' OR EXISTS (SELECT 1 FROM json_each(?2) filter WHERE
+        kind=filter.value OR (substr(filter.value,-1)=':' AND substr(kind,1,length(filter.value))=filter.value)))
+      ORDER BY kind`).bind(this.tenant, JSON.stringify(kinds)).all<{ kind: string; encrypted_value: string }>();
+    return new Map(await Promise.all(results.map(async row =>
+      [row.kind, JSON.parse(await decrypt(row.encrypted_value, this.key))] as const)));
+  }
+
   async kinds() {
     const {results} = await this.db.prepare("SELECT kind FROM provider_connections WHERE tenant_id=?1 ORDER BY kind")
       .bind(this.tenant).all<{kind:string}>();

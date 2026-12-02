@@ -27,6 +27,8 @@ export async function runScheduledMaintenance(env: Env) {
         env.DB.prepare("DELETE FROM native_oauth_previews WHERE expires_at<=?1").bind(now),
         env.DB.prepare("DELETE FROM native_oauth_issuances WHERE expires_at<=?1").bind(now),
         env.DB.prepare("DELETE FROM native_device_authorizations WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM cloudflare_oauth_attempts WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM x_oauth_attempts WHERE expires_at<=?1").bind(now),
         env.DB.prepare("DELETE FROM github_setup_states WHERE expires_at<=?1").bind(now),
       ]);
       await pruneD1Totp(env.DB,now);

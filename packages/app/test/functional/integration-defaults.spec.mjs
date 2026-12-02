@@ -94,3 +94,34 @@ test("installed integrations distinguish instances and save defaults independent
     expect(writes).toEqual([rows[0],rows[1],rows[1]].map(({ scope }) => ({ scope, isDefault: true })));
   } finally { releaseFirst(); }
 });
+
+test("failed integration lists share one error and do not show an empty workspace", async ({ page, origin }) => {
+  await page.route("**/api/v1/session", route => route.fulfill({ json: {
+    authenticated: true, user: { id: "owner", email: "owner@example.test" },
+    team: { id: "workspace", name: "Workspace", role: "owner" }, capabilities: [],
+  } }));
+  await page.route("**/api/v1/team-permissions", route => route.fulfill({ json: [] }));
+  await page.route("**/api/v1/integrations", route => route.fulfill({ json: {
+    linear: null, clickup: null, exeConnections: [], ampConnections: [], cloudflareTail: { installations: [] },
+  } }));
+  await page.route("**/api/v1/providers/github/installations", route => route.fulfill({ json: [] }));
+  await page.route("**/api/v1/x/connections", route => route.fulfill({ json: { connections: [] } }));
+  await page.route("**/api/v1/integrations/bearer", route => route.fulfill({ json: { integrations: [], revision: 0 } }));
+  await page.route("**/api/v1/integrations/aws", route => route.fulfill({ json: { available: true, connections: [] } }));
+  await page.route("**/api/v1/hetzner/connection", route => route.fulfill({ json: { connection: null } }));
+  const message = "This operation is temporarily unavailable during the database migration.";
+  for (const path of ["fly/connection", "integrations/cloudflare"]) {
+    await page.route("**/api/v1/" + path, route => route.fulfill({ status: 503, json: {
+      error: { code: "unavailable", message },
+    } }));
+  }
+  await page.goto(origin + "/integrations");
+  await expect(page.getByText("Loading integrations…")).toHaveCount(0);
+  await expect(page.getByRole("alert").filter({ hasText: message })).toHaveCount(1);
+  await expect(page.getByText("No integrations added yet.", { exact: false })).toHaveCount(0);
+  const providers = page.getByRole("list", { name: "Available integration providers" });
+  for (const provider of ["Fly.io", "Cloudflare"]) {
+    const tile = providers.getByRole("listitem").filter({ has: page.getByRole("button", { name: "Add " + provider + " integration" }) });
+    await expect(tile.getByText("0 integrations")).toHaveCount(0);
+  }
+});

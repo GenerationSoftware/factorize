@@ -1,3 +1,5 @@
+import { D1NativeAccounts } from "../storage/d1-native-accounts";
+import { IdentityRepository } from "../storage/identity-repository";
 import { signingConfig } from "../../config/runtime";
 import { databaseFor } from "../../postgres/database";
 import { readSession, requestCookie, type Session } from "./session";
@@ -26,6 +28,17 @@ export async function readBrowserSession(request: Request, env: Env): Promise<Se
     "SELECT 1 FROM app.revoked_browser_sessions WHERE digest=$1", [credential.digest],
   );
   return revoked.rows.length ? null : credential.session;
+}
+
+export async function readBrowserOwner(request: Request, env: Env): Promise<Session | null> {
+  const session = await readBrowserSession(request, env);
+  if (!session) return null;
+  if (env.DB) {
+    const account = await new D1NativeAccounts(env.DB, env).identity(session.userId);
+    return account?.tenant_id === session.tenantId && account.session_version === session.sessionVersion ? session : null;
+  }
+  const member = await new IdentityRepository(databaseFor(env), session.tenantId).member(session.userId);
+  return member?.role === "owner" && member.sessionVersion === session.sessionVersion ? session : null;
 }
 
 export async function revokeBrowserSession(request: Request, env: Env): Promise<void> {

@@ -1,3 +1,7 @@
+import { cloudflareCredential, cloudflareOAuthCallback } from "../src/integrations/providers/cloudflare-oauth";
+import { xOAuthCallback } from "../src/integrations/providers/x-oauth-callback";
+import { signSession } from "../src/auth/application/session";
+import { D1AwsConnections } from "../src/integrations/storage/d1-aws-connections";
 import { githubInstallations } from "../src/credentials/storage/d1-github-installations";
 import { processD1GitHubVerifications } from "../src/triggers/application/d1-webhook-service";
 import { createHmac,generateKeyPairSync } from "node:crypto";
@@ -870,4 +874,132 @@ it("registers D1 apps and issues one-time OIDC codes and refresh tokens", async 
   expect((await protocol("/userinfo",bearer(refreshed.access_token))).status).toBe(401);
   expect((await protocol("/userinfo",bearer(issued.access_token))).status).toBe(401);
   await expect(dispatch()).rejects.toMatchObject({status:401});
+});
+
+it("stores and removes exe.dev, Amp, and Fly connections in D1 through REST", async () => {
+  await seedEvent();
+  const origin = "https://factorize.test";
+  const env = { DB: db, APP_ORIGIN: origin, SESSION_SIGNING_SECRET: "fixture-secret", CREDENTIAL_ENCRYPTION_KEY: btoa("k".repeat(32)) } as Env;
+  const auth: OAuthProps = {
+    tenantId: "team", userId: "user", sessionVersion: 0, authMethod: "session",
+    scopes: ["integrations:read", "integrations:write"],
+  };
+  const rest = async (path: string, method = "GET", body?: object) => {
+    const url = new URL("/api/v1" + path, origin);
+    const request = new Request(url, { method, headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const response = await dispatchRest(request, url, env, auth, principal => new ApiService(env, principal));
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const { connectionId: exeId } = await rest("/integrations/exe", "PUT", { apiToken: "private-exe-token" }) as { connectionId: string };
+  const { connectionId: ampId } = await rest("/integrations/amp", "PUT", { accessToken: "private-amp-token", project: "old" }) as { connectionId: string };
+  await rest("/integrations/amp", "PUT", { connectionId: ampId, project: "updated" });
+  expect(await rest("/exe-connections")).toEqual([{ connectionId: exeId, credentialStatus: "connected" }]);
+  expect(await rest("/integrations")).toMatchObject({
+    ampConnections: [{ connectionId: ampId, project: "updated" }],
+    exeConnections: [{ connectionId: exeId, credentialStatus: "connected" }],
+  });
+  const fly = { organizationSlug: "test", organizationName: "Test Org" };
+  await providerConnections(env, "team").put("fly", { ...fly, token: "private-fly-token" });
+  expect(await rest("/fly/connection")).toEqual({ connection: fly });
+  expect(await rest("/fly/connection", "DELETE")).toEqual({ deleted: true });
+  expect(await rest("/fly/connection", "DELETE")).toEqual({ deleted: false });
+  expect(await rest("/integrations/exe/" + exeId, "DELETE")).toMatchObject({ deleted: true });
+  expect(await rest("/integrations/amp/" + ampId, "DELETE")).toMatchObject({ deleted: true });
+  expect(await rest("/integrations")).toMatchObject({ ampConnections: [], exeConnections: [] });
+});
+
+function integrationFixtures() {
+  const origin = "https://factorize.test";
+  const env = {
+    DB: db, APP_ORIGIN: origin, SESSION_SIGNING_SECRET: "fixture-secret", CREDENTIAL_ENCRYPTION_KEY: btoa("k".repeat(32)),
+  } as Env;
+  const auth: OAuthProps = { tenantId: "team", userId: "user", sessionVersion: 0, authMethod: "session",
+    scopes: ["integrations:read", "integrations:write"] };
+  const rest = (path: string, method = "GET", body?: object) => {
+    const url = new URL("/api/v1" + path, origin);
+    const request = new Request(url, { method, headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    return dispatchRest(request, url, env, auth, principal => new ApiService(env, principal));
+  };
+  const browserCookie = async () => "factorize_session=" + await signSession({
+    ...auth, email: "delivery@example.test", exp: Math.floor(Date.now() / 1000) + 3600,
+  }, env.SESSION_SIGNING_SECRET);
+  return { env, auth, rest, origin, browserCookie };
+}
+
+it("preserves D1 bearer revisions and retries and isolates AWS grants", async () => {
+  await seedEvent();
+  const { env, rest } = integrationFixtures();
+  const id = crypto.randomUUID();
+  const input = { id, name: "Bearer fixture", origin: "https://example.net", description: null,
+    expectedRevision: 0, idempotencyKey: crypto.randomUUID(), token: "private-token" };
+  const requests = await Promise.all([rest("/integrations/bearer", "POST", input), rest("/integrations/bearer", "POST", input)]);
+  expect(requests.map(response => response.status)).toEqual([201, 201]);
+  const writes = await Promise.all(requests.map(response => response.json<{ revision: number; duplicate: boolean }>()));
+  expect(writes.map(write => write.duplicate).sort()).toEqual([false, true]);
+  expect(writes.map(write => write.revision)).toEqual([1, 1]);
+  const result = await (await rest("/integrations/bearer")).json();
+  expect(result).toMatchObject({ revision: 1, integrations: [{ id, name: input.name }] });
+  expect(JSON.stringify(result)).not.toContain(input.token);
+  const path = "/integrations/bearer/" + id, removal = { expectedRevision: 1, idempotencyKey: crypto.randomUUID() };
+  expect(await (await rest(path, "DELETE", removal)).json()).toEqual({ id, deleted: true, revision: 2, duplicate: false });
+  expect(await (await rest(path, "DELETE", removal)).json()).toEqual({ id, deleted: true, revision: 2, duplicate: true });
+  expect(await (await rest("/integrations/bearer")).json()).toEqual({ revision: 2, integrations: [] });
+
+  const repository = new D1AwsConnections(env.DB!, "team", "user");
+  const aws = await repository.create("AWS fixture", "us-east-1");
+  expect(await (await rest("/integrations/aws")).json()).toMatchObject({ connections: [{ id: aws.id }] });
+  const arn = "arn:aws:iam::123456789012:role/fixture";
+  expect(await repository.activate(aws.id, aws.revision, arn)).toMatchObject({ revision: 1, roleArn: arn });
+  expect(await repository.allow(aws.id, 1, "revoked", 0)).toBeNull();
+  expect(await repository.allow(aws.id, 1, "installation", 0)).toMatchObject({ revision: 2 });
+  expect(await repository.getForGrant(aws.id, "installation", "wrong-grant", 0)).toBeNull();
+  expect(await repository.getForGrant(aws.id, "installation", "grant", 0)).toMatchObject({ roleArn: arn });
+  await env.DB!.prepare("UPDATE oauth_installations SET revoked_at=1 WHERE id='installation'").run();
+  expect(await repository.getForGrant(aws.id, "installation", "grant", 0)).toBeNull();
+});
+
+it("completes Cloudflare and X D1 OAuth callbacks once and lists project metadata", async () => {
+  await seedEvent();
+  const { env, rest, origin, browserCookie } = integrationFixtures();
+  Object.assign(env, { CLOUDFLARE_OAUTH_CLIENT_ID: "fixture", CLOUDFLARE_OAUTH_CLIENT_SECRET: "private-fixture", CLOUDFLARE_OAUTH_DEFAULT_SCOPES: "fixture" });
+  const browser = await browserCookie();
+  const cfStart = await rest("/integrations/cloudflare/authorize", "POST");
+  expect(cfStart.status).toBe(200);
+  const { authorizationUrl: cfUrl } = await cfStart.json<{ authorizationUrl: string }>();
+  const cfState = new URL(cfUrl).searchParams.get("state");
+  const cfCallback = () => cloudflareOAuthCallback(new Request(origin + "/oauth/cloudflare/callback?code=fixture&state=" + cfState, {
+    headers: { Cookie: browser + "; " + cfStart.headers.get("Set-Cookie")!.split(";", 1)[0] },
+  }), env);
+  const id = crypto.randomUUID();
+  const scopes = ["tweet.read", "users.read", "offline.access"];
+  const xCreate = await rest("/x/connections", "POST", { id, name: "X fixture", clientId: "fixture", clientSecret: "secret", scopes });
+  expect(xCreate.status).toBe(201);
+  const xStart = await rest("/x/connections/" + id + "/authorize", "POST", {});
+  const { authorizationUrl: xUrl } = await xStart.json<{ authorizationUrl: string }>();
+  const xState = new URL(xUrl).searchParams.get("state");
+  const xCallback = () => xOAuthCallback(new Request(origin + "/oauth/x/callback?" + new URLSearchParams({ code: "fixture", state: xState! }), {
+    headers: { Cookie: browser + "; " + xStart.headers.get("Set-Cookie")!.split(";", 1)[0] },
+  }), env);
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+    const uri = new URL(String(input));
+    if (uri.hostname === "dash.cloudflare.com") return Response.json({ access_token: "cf-secret", refresh_token: "cf-refresh", expires_in: 3600, token_type: "Bearer" });
+    if (uri.pathname.endsWith("/token")) return Response.json({ access_token: "x-secret", refresh_token: "x-refresh", expires_in: 3600, scope: scopes.join(" ") });
+    if (uri.pathname === "/2/users/me") return Response.json({ data: { id: "42", username: "example" } });
+    throw new Error("Unexpected fixture request: " + uri);
+  });
+  try {
+    const callbacks = await Promise.all([cfCallback(), cfCallback()]);
+    expect(callbacks.map(response => new URL(response.headers.get("Location")!).searchParams.get("cloudflare")).sort()).toEqual(["connected", "expired"]);
+    const cf = await (await rest("/integrations/cloudflare")).json<{ connections: { id: string }[] }>();
+    const cfId = cf.connections[0]!.id;
+    expect(await cloudflareCredential(env, "team", cfId, "/accounts")).toMatchObject({ credential: "cf-secret" });
+    expect((await rest("/integrations/cloudflare/" + cfId, "DELETE")).status).toBe(200);
+    await expect(cloudflareCredential(env, "team", cfId, "/accounts")).rejects.toMatchObject({ status: 401 });
+    expect(new URL((await xCallback()).headers.get("Location")!).searchParams.get("x")).toBe("connected");
+    expect(new URL((await xCallback()).headers.get("Location")!).searchParams.get("x")).toBe("expired");
+    expect(await (await rest("/x/connections")).json()).toMatchObject({ connections: [{ id, status: "connected", accountHandle: "example" }] });
+  } finally { fetchMock.mockRestore(); }
+  await providerConnections(env, "team").put("hetzner", { name: "Hetzner fixture", token: "private", revision: crypto.randomUUID() });
+  expect(await (await rest("/hetzner/connection")).json()).toEqual({ connection: { name: "Hetzner fixture" } });
 });

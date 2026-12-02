@@ -7,6 +7,7 @@ import { awsRoleTemplate, awsVerificationMarker, awsVerificationScript, type Aws
 import { exchangeAwsWorkload } from "../providers/aws/sts";
 import { AwsUpstreamError } from "../providers/aws/wire";
 import { AwsConnections, type AwsConnection } from "../storage/aws-connections";
+import { D1AwsConnections } from "../storage/d1-aws-connections";
 import { reportIntegrationFailure } from "./diagnostics";
 
 type OnboardingOperation = "prepare_connection" | "download_template" | "verify_role";
@@ -15,7 +16,11 @@ type Scope = "integrations:read" | "integrations:write";
 export class AwsIntegrationService {
   constructor(private env: Env, private auth: OAuthProps, private authorizeIdentity: () => Promise<void>, private owner: (scope: Scope) => Promise<void>) {}
 
-  private repository() { return new AwsConnections(databaseFor(this.env), this.auth.tenantId, this.auth.userId); }
+  private repository() {
+    const { tenantId, userId } = this.auth;
+    return this.env.DB ? new D1AwsConnections(this.env.DB, tenantId, userId)
+      : new AwsConnections(databaseFor(this.env), tenantId, userId);
+  }
   private issuer(operation?: OnboardingOperation, started = performance.now()) {
     const { config, reason } = awsIssuerStatus(this.env);
     if (config) return config;

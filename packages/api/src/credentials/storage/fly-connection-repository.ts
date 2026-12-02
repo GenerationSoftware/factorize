@@ -1,5 +1,8 @@
+import { signingConfig } from "../../config/runtime";
+import type { Env } from "../../types";
+import { providerConnections } from "./d1-provider-connections";
 import { decrypt, encrypt } from "../../crypto";
-import type { Database } from "../../postgres/database";
+import { databaseFor, type Database } from "../../postgres/database";
 
 export type FlyConnection = { organizationSlug: string; organizationName: string };
 
@@ -35,4 +38,23 @@ export class FlyConnectionRepository {
     const result = await this.database.pool.query("DELETE FROM app.fly_connections WHERE tenant_id=$1", [this.tenantId]);
     return (result.rowCount ?? 0) > 0;
   }
+}
+
+export function flyConnections(env: Env, tenantId: string): Pick<FlyConnectionRepository, "get" | "save" | "token"> {
+  if (!env.DB) return new FlyConnectionRepository(databaseFor(env), tenantId, signingConfig(env).credentialKey);
+  const repository = providerConnections(env, tenantId);
+  type SavedConnection = FlyConnection & { token: string };
+  return {
+    async get() {
+      const saved = await repository.get<SavedConnection>("fly");
+      return saved && { organizationName: saved.organizationName, organizationSlug: saved.organizationSlug };
+    },
+    async save(connection, token) {
+      await repository.put("fly", { ...connection, token });
+      return connection;
+    },
+    async token() {
+      return (await repository.get<SavedConnection>("fly"))?.token ?? null;
+    },
+  };
 }
