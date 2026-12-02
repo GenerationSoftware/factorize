@@ -303,9 +303,41 @@ async function executeD1Auth(db: D1Database, action: AuthAction, request: Reques
   const totp = new D1Totp(db, env);
   const google = new D1GoogleSignIn(db, env);
   const unavailable = () => authJson({ error: { code: "unavailable", message: "This authentication method is temporarily unavailable." } }, 503);
-  if (input.connection) return unavailable();
+  const pending = typeof input.connection === "string" ? await connectionFor(env,input.connection) : null;
+  if (typeof input.connection === "string" && !pending && action!=="connection-resume") {
+    return failure(400,"Invalid or expired connection. Restart connecting from your MCP client.");
+  }
+  if (pending && !await originalBrowser(request,env,pending)) return failure(400,"Open the connection in the original browser.");
 
   switch (action) {
+    case "connection-start": {
+      try {
+        const started = await startConnection(request,env,String(input.returnTo));
+        if (started) {
+          const {cookie,...data} = started;
+          const response = authJson(data);
+          response.headers.append("Set-Cookie",cookie);
+          return response;
+        }
+      } catch { /* The request was not a valid verifiable client authorization. */ }
+      return failure(400,"Invalid or expired MCP request. Restart connecting from your client.");
+    }
+    case "connection-resume": {
+      if (!pending) return failure(400,"This connection expired. Restart connecting from your client.");
+      const session = await readBrowserSession(request,env);
+      const owner = session && await repo.identity(session.userId);
+      if (owner && session && owner.user_id===pending.user_id && owner.session_version===session.sessionVersion &&
+          owner.tenant_id===session.tenantId) return authJson({ ok:true,returnTo:connectionDestination(pending) });
+      if (pending.user_id && pending.ready_version!==null) {
+        const actor = await repo.identity(pending.user_id);
+        if (!actor || actor.session_version!==pending.ready_version) return failure(403,"This verification session was revoked.");
+        const resumed = await db.prepare(`UPDATE native_oauth_connections SET ready_version=NULL
+          WHERE id=?1 AND user_id=?2 AND ready_version=?3 AND expires_at>?4 AND used_at IS NULL RETURNING id`)
+          .bind(pending.id,actor.user_id,actor.session_version,Date.now()).first();
+        if (resumed) return d1SignedIn(env,totp,d1Identity(actor),connectionDestination(pending));
+      }
+      return authJson({ok:true,pending:true,clientName:pending.client_name,expiresAt:pending.expires_at.toISOString()});
+    }
     case "totp-challenge": {
       const result = await totp.finishLogin(request,authInputs.totpCode.parse(input).code);
       if ("status" in result) return failure(result.status,result.message);
@@ -319,7 +351,7 @@ async function executeD1Auth(db: D1Database, action: AuthAction, request: Reques
       const limited = await limitGoogleStart(request,env);
       if (limited) return limited;
       const { returnTo } = authInputs.googleStart.parse(input);
-      const started = await google.start(returnTo ? safeReturnTo(returnTo) : "/settings/profile");
+      const started = await google.start(pending ? connectionDestination(pending) : returnTo ? safeReturnTo(returnTo) : "/settings/profile");
       const response = authJson({ authorizationUrl: started.authorizationUrl });
       response.headers.append("Set-Cookie",started.cookie);
       return response;
@@ -348,28 +380,39 @@ async function executeD1Auth(db: D1Database, action: AuthAction, request: Reques
     }
     case "signup": {
       const { email, username, password } = authInputs.signup.parse(input);
-      const result = await repo.signup(email, username, password);
+      const result = await repo.signup(email, username, password, pending?.id);
       return result === "username_taken" ? failure(409, "That username is already taken.") : authJson({ ok: true }, 202);
     }
     case "verification-request":
     case "reset-request": {
       const { email } = authInputs.request.parse(input);
-      await repo.requestEmail(email, action === "verification-request" ? "verify" : "reset");
+      await repo.requestEmail(email, action === "verification-request" ? "verify" : "reset", pending?.id);
       return authJson({ ok: true });
     }
     case "verification":
     case "reset": {
       const row = action === "verification" ? await repo.verify(authInputs.verify.parse(input).token)
         : await repo.reset(authInputs.reset.parse(input).token, String(input.password));
-      return row ? d1SignedIn(env, totp, d1Identity(row), "/settings/profile")
-        : failure(400, "The link is invalid or expired.");
+      if (!row) return failure(400,"The link is invalid or expired.");
+      const connection = row.connection_id && await connectionFor(env,row.connection_id);
+      if (connection && connection.user_id===row.user_id) {
+        if (await originalBrowser(request,env,connection)) return d1SignedIn(env,totp,d1Identity(row),connectionDestination(connection));
+        // Cross-browser verification makes a handoff available only to the
+        // browser already holding the connection credential.
+        await db.prepare(`UPDATE native_oauth_connections SET ready_version=?2 WHERE id=?1 AND expires_at>?3 AND used_at IS NULL`)
+          .bind(connection.id,row.session_version,Date.now()).run();
+        return authJson({ ok:true,crossBrowser:true });
+      }
+      return d1SignedIn(env,totp,d1Identity(row),"/settings/profile");
     }
     case "login": {
       const { email, password, returnTo } = authInputs.login.parse(input);
       const row = await repo.login(email, password);
       if (!row) return failure(401, "Invalid username, email, or password.");
       if (!row.email_verified) return failure(403, "Verify your email before signing in. You can resend the verification email below.");
-      return d1SignedIn(env, totp, d1Identity(row), returnTo ? safeReturnTo(returnTo) : "/settings/profile");
+      if (pending?.user_id && pending.user_id!==row.user_id) return failure(403,"Sign in with the account used for this connection.");
+      return d1SignedIn(env,totp,d1Identity(row),pending ? connectionDestination(pending) :
+        returnTo ? safeReturnTo(returnTo) : "/settings/profile");
     }
     case "logout": {
       await revokeBrowserSession(request, env);
@@ -378,6 +421,8 @@ async function executeD1Auth(db: D1Database, action: AuthAction, request: Reques
       response.headers.append("Set-Cookie", sessionCookie(env, "", 0));
       return response;
     }
+    case "consent-preview":
+    case "consent-decision":
     case "totp-google":
     case "totp-status":
     case "totp-begin":
@@ -395,9 +440,19 @@ async function executeD1Auth(db: D1Database, action: AuthAction, request: Reques
       }
       if (action === "session") return authJson(sessionResponse.parse({
         authenticated: true, user: { id: row.user_id, email: row.email },
-        team: { id: row.tenant_id, name: null, role: "owner" }, capabilities: ["triggers:read", "triggers:write"],
+        team: { id: row.tenant_id, name: null, role: "owner" }, capabilities: ["triggers:read", "triggers:write", "team:read", "team:write"],
         hasPassword: !!row.password_hash, googleManagedRecovery: !!row.google_managed, expiresAt: new Date(session.exp * 1000).toISOString(),
       }));
+      if (action === "consent-preview" || action === "consent-decision") {
+        try {
+          const value = action === "consent-preview" ? await consentPreview(env,session,consentPreviewInput.parse(input),request)
+            : await consentDecision(env,session,consentDecisionInput.parse(input),request);
+          return value ? authJson(value) : failure(400,"This approval is no longer current. Restart from your MCP client.");
+        } catch (error) {
+          if (error instanceof ConsentPreviewError) return failure(400,error.message);
+          throw error;
+        }
+      }
       if (action === "password-set-request") {
         if (!googleEnabled(env)) return unavailable();
         if (!row.google_linked) return failure(400,"Use password recovery for this account.");

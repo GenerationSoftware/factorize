@@ -1,3 +1,6 @@
+import { admitD1OAuth } from "../../transport/mcp/d1-oauth-admission";
+import { d1OAuthScopes } from "../../access-control/storage/d1-oauth-installations";
+import { D1NativeAccounts } from "../storage/d1-native-accounts";
 import { appConfig } from "../../config/runtime";
 import { adoptLegacyCredential } from "../../access-control/application/oauth-installations";
 
@@ -22,6 +25,10 @@ const oauthScopes = [...AGENT_SCOPES];
 async function currentOwner(request: Request, env: Env) {
   const session = await readBrowserSession(request, env);
   if (!session) return null;
+  if (env.DB) {
+    const owner = await new D1NativeAccounts(env.DB,env).identity(session.userId);
+    return owner?.tenant_id===session.tenantId && owner.session_version===session.sessionVersion ? session : null;
+  }
   const member = await new IdentityRepository(databaseFor(env), session.tenantId).member(session.userId);
   return member?.role === "owner" && member.sessionVersion === session.sessionVersion ? session : null;
 }
@@ -41,6 +48,7 @@ const defaultHandler: ExportedHandler<Env> = {
     const url = new URL(request.url);
     if (url.pathname !== "/authorize" && url.pathname !== "/device") return app.fetch(request, { ...env, OAUTH_PROVIDER: env.OAUTH_PROVIDER ?? getOAuthApi(providerOptions(env), env) }, ctx);
     try {
+      if (env.DB && url.pathname==="/device") return new Response("Device authorization is temporarily unavailable.",{status:503});
       if (request.method === "POST" && (request.headers.get("Origin") !== appConfig(env).origin || request.headers.get("Sec-Fetch-Site") === "cross-site")) return new Response("Invalid request origin", { status: 403 });
       const session = await currentOwner(request, env);
       if (request.method === "GET" || request.method === "HEAD") {
@@ -76,10 +84,10 @@ const defaultHandler: ExportedHandler<Env> = {
 function providerOptions(env: Env): OAuthProviderOptions<Env> { return {
   apiRoute: ["/api/v1", "/mcp"], apiHandler: ProtectedApiHandler, defaultHandler,
   authorizeEndpoint: "/authorize", tokenEndpoint: "/oauth/token", clientRegistrationEndpoint: "/oauth/register",
-  scopesSupported: oauthScopes, allowImplicitFlow: false, allowPlainPKCE: false,
+  scopesSupported: env.DB ? d1OAuthScopes : oauthScopes, allowImplicitFlow: false, allowPlainPKCE: false,
   accessTokenTTL: 3600, refreshTokenTTL: 2_592_000,
   clientIdMetadataDocumentEnabled: true,
-  resourceMetadata: { resource: `${appConfig(env).origin}/mcp`, authorization_servers: [appConfig(env).origin], scopes_supported: [...AGENT_SCOPES], bearer_methods_supported: ["header"], resource_name: "Factorize triggers" },
+  resourceMetadata: { resource: `${appConfig(env).origin}/mcp`, authorization_servers: [appConfig(env).origin], scopes_supported: env.DB ? d1OAuthScopes : [...AGENT_SCOPES], bearer_methods_supported: ["header"], resource_name: "Factorize triggers" },
 }; }
 export function provider(env: Env) { return new OAuthProvider<Env>(providerOptions(env)); }
 
@@ -99,7 +107,7 @@ export async function proxyOAuthResponse(request: Request, env: Env, apiEnv: Ret
     if (!token || token.audience !== appConfig(env).origin+"/mcp" || !props || props.userId !== token.userId || token.expiresAt <= Date.now()/1000)
       return Response.json({error:{code:"invalid_token"}},{status:401});
     const tokenScopes = normalizeScopes(token.scope).filter(scope => normalizeScopes(props.scopes).includes(scope));
-    if (!props.oauthInstallationId) await adoptLegacyCredential(apiEnv, props, token.grantId, token.grant.clientId);
+    if (!env.DB && !props.oauthInstallationId) await adoptLegacyCredential(apiEnv, props, token.grantId, token.grant.clientId);
     return protectedApiFetch(request,apiEnv,{...props,authMethod:"oauth",scopes:tokenScopes,oauthGrantId:token.grantId,oauthClientId:token.grant.clientId,oauthExpiresAt:token.expiresAt},ctx);
   }
   return null;
@@ -107,17 +115,22 @@ export async function proxyOAuthResponse(request: Request, env: Env, apiEnv: Ret
 
 export async function dispatchOAuth(request: Request, env: Env, ctx: ExecutionContext, oauth: ReturnType<typeof provider>) {
   const url = new URL(request.url);
+  if (env.DB && url.pathname==="/oauth/device_authorization") return Response.json({error:"temporarily_unavailable"},{status:503});
   if (url.pathname === "/oauth/device_authorization") return deviceAuthorization(request, env, getOAuthApi(providerOptions(env), env), oauthScopes);
   if (url.pathname === "/oauth/register") return deviceClientRegistration(request, env, oauth, ctx);
   if (url.pathname === "/oauth/token" && request.method === "POST") {
     const exchange = async (credentialRequest: Request, credentialEnv: Env, execution: ExecutionContext) => {
       const form = await credentialRequest.clone().formData().catch(() => null);
       const redirect = form?.get("redirect_uri");
+      if (credentialEnv.DB) return admitD1OAuth(credentialEnv.DB,typeof redirect==="string" ? redirect : null,
+        tokenExchangeCallback => new OAuthProvider<Env>({ ...providerOptions(credentialEnv),tokenExchangeCallback })
+          .fetch(credentialRequest,credentialEnv,execution));
       return withRefreshAdmission(credentialEnv, tokenExchangeCallback =>
         new OAuthProvider<Env>({ ...providerOptions(credentialEnv), tokenExchangeCallback }).fetch(credentialRequest, credentialEnv, execution),
         form?.get("grant_type") === "refresh_token", typeof redirect === "string" ? redirect : null);
     };
     const form = await request.clone().formData().catch(() => null);
+    if (env.DB && form?.get("grant_type")===DEVICE_GRANT) return Response.json({error:"temporarily_unavailable"},{status:503});
     if (form?.get("grant_type") === DEVICE_GRANT) return deviceToken(request, env, { fetch: exchange }, ctx);
     const response = await exchange(request, env, ctx);
     if (response.ok && form?.get("grant_type") === "authorization_code") ctx.waitUntil(wakeMcpDeliveries(env).catch(() => {}));

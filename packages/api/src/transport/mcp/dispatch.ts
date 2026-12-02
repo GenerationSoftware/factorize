@@ -16,7 +16,7 @@ import { mcpMissingScopes } from "./mcp-oauth-scopes";
 
 export async function dispatchMcp(request: Request, env: Env, auth: OAuthProps | null, ctx: ExecutionContext, oauthPolicy: Awaited<ReturnType<typeof oauthResourceAuthorization>>["policy"]): Promise<Response> {
   if (!auth) return mcpOAuthChallenge(env);
-  if (env.DB && auth.authMethod !== "access_token") {
+  if (env.DB && auth.authMethod !== "access_token" && auth.authMethod !== "oauth") {
     throw new ServiceError(503, "unavailable", "This MCP credential is temporarily unavailable during the database migration.");
   }
   const mcpService = new ApiService(env, auth);
@@ -28,7 +28,7 @@ export async function dispatchMcp(request: Request, env: Env, auth: OAuthProps |
     }));
     let body: any;
     try { body = await new Response(limited).json(); } catch(error) { if(error instanceof ServiceError) throw error; throw new ServiceError(400,"invalid_request","Request body must be valid JSON."); }
-    if (auth.authMethod === "oauth" && auth.oauthGrantId) {
+    if (!env.DB && auth.authMethod === "oauth" && auth.oauthGrantId) {
       const missing = await mcpMissingScopes(env, auth, body, oauthPolicy ?? {
         disabled_scopes: [], integration_overrides: initialIntegrationOverrides(auth.initialIntegrationDenials),
       });

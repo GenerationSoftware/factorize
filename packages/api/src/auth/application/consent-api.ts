@@ -1,3 +1,4 @@
+import { decideD1OAuth, previewD1OAuth } from "./d1-oauth-consent";
 import { teamPermissionPreferences } from "../../access-control/storage/team-permission-preferences";
 import { appConfig, signingConfig } from "../../config/runtime";
 import { lockIntegrationTopology } from "../../integrations/storage/integration-removal-topology";
@@ -40,6 +41,7 @@ const decode = (value: string) => JSON.parse(new TextDecoder().decode(Uint8Array
 const binding = (payload: string, session: Session) => `${payload}.${session.tenantId}.${session.userId}.${session.sessionVersion}`;
 const equal = (a: string, b: string) => { let diff = a.length ^ b.length; for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0); return diff === 0; };
 export async function consentPreview(env: Env, session: Session, input: z.infer<typeof consentPreviewInput>, browserRequest?: Request) {
+  if (env.DB) return previewD1OAuth(env.DB,env,session,input,browserRequest);
   if (!env.OAUTH_PROVIDER) throw new Error("OAuth provider unavailable");
   const url = new URL(`${appConfig(env).origin}/authorize?${input.authorizationQuery.replace(/^\?/, "")}`);
   const connectionId = url.searchParams.get("connection");
@@ -106,6 +108,7 @@ export async function consentPreview(env: Env, session: Session, input: z.infer<
     reconnect: !!target, request, signature: await hmac(binding(request, session), signingConfig(env).sessionSecret), expiresAt: new Date(expiresAt * 1000).toISOString() };
 }
 export async function consentDecision(env: Env, session: Session, input: z.infer<typeof consentDecisionInput>, browserRequest?: Request) {
+  if (env.DB) return decideD1OAuth(env.DB,env,session,input,browserRequest);
   if (!env.OAUTH_PROVIDER || !equal(input.signature, await hmac(binding(input.request, session), signingConfig(env).sessionSecret))) return null;
   let envelope: ConsentEnvelope;
   try { envelope = decode(input.request); } catch { return null; }

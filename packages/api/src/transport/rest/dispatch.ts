@@ -19,7 +19,7 @@ export async function dispatchRest(request: Request, url: URL, env: Env, auth: O
   const { route, params } = matched;
   if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && (route.authOperation || auth?.authMethod === "session") && !validBrowserOrigin(request, env)) throw new ServiceError(403, "invalid_origin", "Invalid request origin.");
   if (!route.authOperation && !auth) throw new ServiceError(401, "invalid_token", "Unauthorized");
-  if (env.DB && !route.authOperation && (!route.d1Ready || (auth?.authMethod !== "session" && auth?.authMethod !== "access_token"))) {
+  if (env.DB && !route.authOperation && (!route.d1Ready || (auth?.authMethod !== "session" && auth?.authMethod !== "access_token" && auth?.authMethod !== "oauth"))) {
     throw new ServiceError(503, "unavailable", "This operation is temporarily unavailable during the database migration.");
   }
   const requiredScopes = Array.isArray(route.scope) ? route.scope : route.scope.split("+");

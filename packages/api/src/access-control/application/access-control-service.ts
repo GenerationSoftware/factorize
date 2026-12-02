@@ -1,3 +1,4 @@
+import { d1OAuthScopes, oauthScopesFromJson, type D1Installation } from "../storage/d1-oauth-installations";
 import { teamPermissionPreferences } from "../storage/team-permission-preferences";
 import { lockIntegrationTopology } from "../../integrations/storage/integration-removal-topology";
 
@@ -24,7 +25,7 @@ import { ServiceError, publicValue } from "../../service-contract";
 export class AccessControlService {
   constructor(private env: Env, private auth: OAuthProps, private authorize: (scope: (typeof AGENT_SCOPES)[number]) => Promise<void>, private authorizeOwnerSession: (scope: (typeof AGENT_SCOPES)[number]) => Promise<void>) {}
 
-  async getTeam() { await this.authorize("team:read"); const team = await new TeamRepository(databaseFor(this.env), this.auth.tenantId).get(); if (!team) throw new ServiceError(404, "not_found", "Team not found"); return team; }
+  async getTeam() { await this.authorize("team:read"); if (this.env.DB) return {id:this.auth.tenantId,name:null}; const team = await new TeamRepository(databaseFor(this.env), this.auth.tenantId).get(); if (!team) throw new ServiceError(404, "not_found", "Team not found"); return team; }
 
   async renameMcpClient(input: unknown) {
     const { name } = clientNameInput.parse(input);
@@ -44,6 +45,13 @@ export class AccessControlService {
   async renameAuthorizedClient(grantId: string, input: unknown) {
     await this.authorizeOwnerSession("triggers:write");
     const { name } = clientNameInput.parse(input);
+    if (this.env.DB) {
+      const updated = await this.env.DB.prepare(`UPDATE oauth_installations SET display_name=?4
+        WHERE (tenant_id,user_id,id)=(?1,?2,?3) AND revoked_at IS NULL RETURNING id`)
+        .bind(this.auth.tenantId,this.auth.userId,grantId,name).first();
+      if (!updated) throw new ServiceError(404,"not_found","Authorization not found.");
+      return {name};
+    }
     await databaseFor(this.env).transaction(async sql => {
       await lockIntegrationTopology(sql,this.auth.tenantId);
       await lockOAuthPolicy(sql, this.auth);
@@ -57,6 +65,15 @@ export class AccessControlService {
   async listTeamPermissions() {
     await this.authorizeOwnerSession("team:read");
     const tenant = this.auth.tenantId;
+    if (this.env.DB) {
+      const { results } = await this.env.DB.prepare("SELECT scope,enabled FROM team_permission_defaults WHERE tenant_id=?1")
+        .bind(tenant).all<{scope:string;enabled:number}>();
+      const saved = new Map(results.map(row=>[row.scope,row.enabled===1]));
+      return publicValue(teamPermissionList,d1OAuthScopes.map(scope=>({
+        scope,name:scope,isDefault:saved.get(scope) ?? scope==="triggers:read",integrationId:null,kind:null,
+        credentialId:null,preferenceSet:true,available:true,
+      })));
+    }
     const [preferences, { integrations }] = await Promise.all([
       teamPermissionPreferences(databaseFor(this.env).pool, tenant), listAgentPolicies(this.env, tenant),
     ]);
@@ -75,6 +92,12 @@ export class AccessControlService {
     await this.authorizeOwnerSession("team:write");
     const { scope, isDefault } = teamPermissionUpdate.parse(input);
     const tenant = this.auth.tenantId;
+    if (this.env.DB) {
+      if (!d1OAuthScopes.includes(scope)) throw new ServiceError(409,"conflict","Permission is unavailable.");
+      await this.env.DB.prepare(`INSERT INTO team_permission_defaults VALUES (?1,?2,?3)
+        ON CONFLICT(tenant_id,scope) DO UPDATE SET enabled=excluded.enabled`).bind(tenant,scope,Number(isDefault)).run();
+      return {ok:true};
+    }
     await databaseFor(this.env).transaction(async sql => {
       await lockIntegrationTopology(sql,tenant);
       if (!standardPermissions.includes(scope)) {
@@ -92,6 +115,23 @@ export class AccessControlService {
   async updateClientPermissions(grantId: string, input: unknown) {
     await this.authorizeOwnerSession("triggers:write");
     const edit = clientPermissionsUpdate.parse(input);
+    if (this.env.DB) {
+      if (edit.integrationOverrides && Object.keys(edit.integrationOverrides).length) throw new ServiceError(409,"conflict","Integration permissions are unavailable.");
+      if (edit.scopes?.some(scope=>!d1OAuthScopes.includes(scope))) throw new ServiceError(409,"conflict","Permission is unavailable.");
+      const updated = await this.env.DB.prepare(`UPDATE oauth_installations SET
+        selected_scopes=CASE WHEN ?4 IS NOT NULL THEN ?4 ELSE
+          (SELECT json_group_array(value) FROM json_each(selected_scopes)
+            WHERE value NOT IN (SELECT value FROM json_each(?5))) END,
+        active_scopes=(SELECT json_group_array(value) FROM json_each(active_scopes)
+          WHERE (?4 IS NOT NULL AND value IN (SELECT value FROM json_each(?4))) OR
+            (?4 IS NULL AND value NOT IN (SELECT value FROM json_each(?5)))),
+        policy_revision=policy_revision+1
+        WHERE (tenant_id,user_id,id)=(?1,?2,?3) AND revoked_at IS NULL AND (?6 IS NULL OR policy_revision=?6) RETURNING id`)
+        .bind(this.auth.tenantId,this.auth.userId,grantId,edit.scopes ? JSON.stringify([...new Set(edit.scopes)]) : null,
+          JSON.stringify(edit.disabledScopes ?? []),edit.expectedRevision ?? null).first();
+      if (!updated) throw new ServiceError(409,"conflict","Connection permissions changed. Reload permissions.");
+      return {ok:true};
+    }
     await databaseFor(this.env).transaction(async sql => {
       await lockIntegrationTopology(sql,this.auth.tenantId);
       const { integrations } = await listAgentPolicies(this.env,this.auth.tenantId);
@@ -122,6 +162,20 @@ export class AccessControlService {
   async listAuthorizedClients() {
     await this.authorizeOwnerSession("triggers:read");
     if (!this.env.OAUTH_PROVIDER) throw new ServiceError(503, "operation_failed", "OAuth management unavailable");
+    if (this.env.DB) {
+      const { results } = await this.env.DB.prepare(`SELECT * FROM oauth_installations WHERE tenant_id=?1 AND user_id=?2
+        AND revoked_at IS NULL AND active_grant_id IS NOT NULL ORDER BY created_at DESC,id`)
+        .bind(this.auth.tenantId,this.auth.userId).all<D1Installation>();
+      return publicValue(z.array(authorizedClient),await Promise.all(results.map(async row => {
+        const appName = (await this.env.OAUTH_PROVIDER!.lookupClient(row.client_id))?.clientName ?? row.client_id;
+        const scopes = oauthScopesFromJson(row.selected_scopes);
+        const credentialScopes = row.active_session_version===this.auth.sessionVersion
+          ? oauthScopesFromJson(row.active_scopes).filter(scope=>scopes.includes(scope)) : [];
+        return {grantId:row.id,clientId:row.client_id,clientName:row.display_name ?? appName,appName,
+          availableScopes:d1OAuthScopes,scopes,credentialScopes,pendingScopes:scopes.filter(scope=>!credentialScopes.includes(scope)),
+          revision:row.policy_revision,authorizationDate:new Date(row.created_at).toISOString(),expiresAt:null,lastUsedAt:null};
+      })));
+    }
     const db = databaseFor(this.env);
     const legacy = await listLegacyOAuthGrants(this.env, this.auth);
     // Materialize only exact old grants, never coalescing two installations of one OAuth client.
@@ -156,6 +210,21 @@ export class AccessControlService {
   async revokeOAuthAuthorization(grantId: string) {
     await this.authorizeOwnerSession("triggers:write");
     if (!this.env.OAUTH_PROVIDER) throw new ServiceError(503,"operation_failed","OAuth management unavailable");
+    if (this.env.DB) {
+      const [result] = await this.env.DB.batch<{active_grant_id:string|null}>([
+        this.env.DB.prepare(`UPDATE oauth_installations SET revoked_at=?4,policy_revision=policy_revision+1
+          WHERE (tenant_id,user_id,id)=(?1,?2,?3) AND revoked_at IS NULL RETURNING active_grant_id`)
+          .bind(this.auth.tenantId,this.auth.userId,grantId,Date.now()),
+        this.env.DB.prepare("DELETE FROM mcp_event_subscriptions WHERE (tenant_id,user_id,grant_id)=(?1,?2,?3)")
+          .bind(this.auth.tenantId,this.auth.userId,grantId),
+      ]);
+      if (!result.results.length) throw new ServiceError(404,"not_found","Authorization not found");
+      const grant = result.results[0].active_grant_id;
+      if (grant) await this.env.OAUTH_PROVIDER.revokeGrant(grant,this.auth.userId).catch(() => {
+        console.warn("factorize.oauth_provider_revocation_pending");
+      });
+      return {revoked:1};
+    }
     const activeGrant = await databaseFor(this.env).transaction(async sql => {
       await lockIntegrationTopology(sql,this.auth.tenantId);
       await lockOAuthPolicy(sql, this.auth);

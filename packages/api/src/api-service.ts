@@ -1,3 +1,4 @@
+import { inspectD1OAuthGrant } from "./access-control/storage/d1-oauth-installations";
 import { D1NativeAccounts } from "./auth/storage/d1-native-accounts";
 import { PortableGrants } from "./portable/application/grants";
 import { SshService } from "./ssh/application/ssh-service";
@@ -90,24 +91,27 @@ export class ApiService {
       return;
     }
     if (!(this.auth.oauthGrantId ? this.auth.scopes : normalizeScopes(this.auth.scopes)).includes(scope)) throw new ServiceError(403, "insufficient_scope", `The ${scope} scope is required.`);
-    await this.authorizeIdentity();
+    await this.authorizeIdentity(scope);
   }
   private async authorizeVmIdentity() {
     const current = await activeVmAuthorization(this.env, this.auth);
     if (!current) throw new ServiceError(401, "invalid_token", "The VM authorization is no longer active.");
     return current;
   }
-  private async authorizeIdentity(): Promise<void> {
+  private async authorizeIdentity(scope?: Scope): Promise<void> {
     if (this.auth.authMethod === "vm") {
       await this.authorizeVmIdentity();
       return;
     }
     const started = performance.now();
     try {
-      if (this.env.DB && (this.auth.authMethod === "session" || this.auth.authMethod === "access_token")) {
+      if (this.env.DB && (this.auth.authMethod === "session" || this.auth.authMethod === "access_token" || this.auth.authMethod === "oauth")) {
         const account = await new D1NativeAccounts(this.env.DB, this.env).identity(this.auth.userId);
-        const tokenActive = this.auth.authMethod === "session" || !!this.auth.accessTokenId &&
-          await accessTokensFor(this.env, this.auth.tenantId).active(this.auth.accessTokenId);
+        const oauthScopes = this.auth.authMethod === "oauth" && this.auth.oauthGrantId
+          ? await inspectD1OAuthGrant(this.env.DB,this.auth,this.auth.oauthGrantId) : null;
+        const tokenActive = this.auth.authMethod === "session" || (this.auth.authMethod === "oauth" ? oauthScopes!==null :
+          !!this.auth.accessTokenId && await accessTokensFor(this.env,this.auth.tenantId).active(this.auth.accessTokenId));
+        if (oauthScopes && scope && !oauthScopes.includes(scope)) throw new ServiceError(403,"insufficient_scope",`The ${scope} scope is required.`);
         if (!tokenActive || !account || account.tenant_id !== this.auth.tenantId || account.session_version !== this.auth.sessionVersion) {
           throw new ServiceError(401, "invalid_token", "The request is not authorized.");
         }

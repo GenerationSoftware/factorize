@@ -2,7 +2,6 @@ import { hashPassword, tokenDigest, verifyPassword } from "../application/auth";
 import { sendAuthEmail, validateAuthEmailConfig } from "../application/auth-email";
 import { signingConfig } from "../../config/runtime";
 import type { Env } from "../../types";
-import { consumeD1VerificationToken } from "./d1-email-verification";
 
 type NativeAccount = {
   user_id: string;
@@ -24,7 +23,7 @@ const accountSelect = `SELECT a.*, u.email, u.email_verified,
 export class D1NativeAccounts {
   constructor(private db: D1Database, private env: Env) {}
 
-  async signup(email: string, username: string, password: string) {
+  async signup(email: string, username: string, password: string, connection?: string) {
     validateAuthEmailConfig(this.env);
     const userId = crypto.randomUUID(), tenantId = crypto.randomUUID();
     const passwordHash = await hashPassword(password);
@@ -42,7 +41,7 @@ export class D1NativeAccounts {
     ]);
     if (!user.meta.changes) return "accepted";
     if (!account.meta.changes) return "username_taken";
-    await this.issueEmail(userId, email, "verify");
+    await this.issueEmail(userId, email, "verify", connection);
     return "accepted";
   }
 
@@ -60,23 +59,26 @@ export class D1NativeAccounts {
     return user;
   }
 
-  async requestEmail(email: string, purpose: "verify" | "reset") {
+  async requestEmail(email: string, purpose: "verify" | "reset", connection?: string) {
     validateAuthEmailConfig(this.env);
     const user = await this.db.prepare(accountSelect + " WHERE u.email=?1").bind(email).first<NativeAccount>();
     if (user && (purpose === "verify" ? !user.email_verified : user.email_verified && user.password_hash && !user.google_managed)) {
-      await this.issueEmail(user.user_id, user.email, purpose);
+      await this.issueEmail(user.user_id, user.email, purpose, connection);
     }
   }
 
   async verify(token: string) {
-    const row = await consumeD1VerificationToken(this.db, await this.digest(token));
-    return row ? this.identity(row.user_id) : null;
+    const row = await this.db.prepare(`UPDATE auth_verification_tokens SET used_at=?2
+      WHERE digest=?1 AND used_at IS NULL AND expires_at>?2 RETURNING user_id,connection_id`)
+      .bind(await this.digest(token),Date.now()).first<{user_id:string;connection_id:string|null}>();
+    const user = row && await this.identity(row.user_id);
+    return user ? { ...user, connection_id:row.connection_id } : null;
   }
 
   async reset(token: string, password: string) {
     const digest = await this.digest(token), claim = crypto.randomUUID();
     const passwordHash = await hashPassword(password);
-    const [, changed] = await this.db.batch<NativeAccount>([
+    const [, changed] = await this.db.batch<NativeAccount & {connection_id:string|null}>([
       this.db.prepare(`UPDATE auth_password_reset_tokens SET consumed_by=?2
         WHERE digest=?1 AND expires_at>?3 AND consumed_by IS NULL
           AND NOT EXISTS (SELECT 1 FROM native_google_accounts WHERE user_id=auth_password_reset_tokens.user_id AND managed=1)
@@ -84,7 +86,8 @@ export class D1NativeAccounts {
         .bind(digest, claim, Date.now()),
       this.db.prepare(`UPDATE native_accounts SET password_hash=?3,session_version=session_version+1
         WHERE user_id=(SELECT user_id FROM auth_password_reset_tokens WHERE digest=?1 AND consumed_by=?2)
-        RETURNING user_id,tenant_id,session_version,(SELECT email FROM auth_users WHERE id=user_id) AS email`)
+        RETURNING user_id,tenant_id,session_version,(SELECT email FROM auth_users WHERE id=user_id) AS email,
+          (SELECT connection_id FROM auth_password_reset_tokens WHERE digest=?1 AND consumed_by=?2) AS connection_id`)
         .bind(digest, claim, passwordHash),
       this.db.prepare(`DELETE FROM auth_password_reset_tokens
         WHERE user_id=(SELECT user_id FROM auth_password_reset_tokens WHERE digest=?1 AND consumed_by=?2)`)
@@ -113,14 +116,20 @@ export class D1NativeAccounts {
     return result.meta.changes === 1;
   }
 
-  private async issueEmail(userId: string, email: string, purpose: "verify" | "reset") {
+  private async issueEmail(userId: string, email: string, purpose: "verify" | "reset", connection?: string) {
+    if (connection) {
+      const bound = await this.db.prepare(`UPDATE native_oauth_connections SET user_id=?2
+        WHERE id=?1 AND expires_at>?3 AND used_at IS NULL AND (user_id IS NULL OR user_id=?2) RETURNING id`)
+        .bind(connection,userId,Date.now()).first();
+      if (!bound) throw new Error("MCP connection is unavailable.");
+    }
     const token = crypto.randomUUID() + crypto.randomUUID();
     const digest = await this.digest(token);
     const table = purpose === "verify" ? "auth_verification_tokens" : "auth_password_reset_tokens";
-    await this.db.prepare(`INSERT INTO ${table}(digest,user_id,expires_at) VALUES (?1,?2,?3)`)
-      .bind(digest, userId, Date.now() + 3_600_000).run();
+    await this.db.prepare(`INSERT INTO ${table}(digest,user_id,expires_at,connection_id) VALUES (?1,?2,?3,?4)`)
+      .bind(digest, userId, Date.now() + 3_600_000, connection ?? null).run();
     try {
-      await sendAuthEmail(this.env, email, token, purpose);
+      await sendAuthEmail(this.env, email, token, purpose, connection);
     } catch (error) {
       await this.db.prepare(`DELETE FROM ${table} WHERE digest=?1`).bind(digest).run();
       throw error;

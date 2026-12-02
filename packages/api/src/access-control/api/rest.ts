@@ -110,5 +110,5 @@ export const accessRoutes = [
   }, service => service.access.getTeam()),
 ].map((operation): RouteContract => ({
   ...operation,
-  d1Ready: operation.path === "/api/v1/access-tokens" || operation.path === "/api/v1/access-tokens/{tokenId}",
+  d1Ready: true,
 }));

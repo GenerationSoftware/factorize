@@ -1,3 +1,5 @@
+import { admitD1OAuth } from "../src/transport/mcp/d1-oauth-admission";
+import { inspectD1OAuthGrant } from "../src/access-control/storage/d1-oauth-installations";
 import { googleSignInCallback } from "../src/auth/api/auth-api";
 import { hashPassword } from "../src/auth/application/auth";
 import { totpAt } from "../src/auth/application/totp-crypto";
@@ -14,6 +16,8 @@ import type { Env } from "../src/types";
 import { consumeD1VerificationToken } from "../src/auth/storage/d1-email-verification";
 import { recordD1MatchedEvent } from "../src/events/storage/d1-event-match";
 import { canDispatchD1Delivery, claimD1Delivery, finishD1Delivery } from "../src/subscriptions/storage/d1-delivery-leases";
+
+vi.mock("cloudflare:workers", () => ({ WorkerEntrypoint: class {}, DurableObject: class {} }));
 
 let runtime: Miniflare;
 let db: D1Database;
@@ -50,7 +54,7 @@ async function seedEvent() {
     db.prepare("INSERT INTO event_definitions(tenant_id,id,name,current_revision) VALUES ('team','definition','test',1)"),
     db.prepare(`INSERT INTO event_definition_revisions VALUES ('team','definition',1,'{"type":"object"}')`),
     db.prepare("INSERT INTO triggers(tenant_id,id,event_definition_id,revision,enabled) VALUES ('team','trigger','definition',1,1)"),
-    db.prepare(`INSERT INTO oauth_installations VALUES
+    db.prepare(`INSERT INTO oauth_installations(tenant_id,user_id,id,client_id,active_grant_id,active_session_version,selected_scopes,active_scopes,revoked_at) VALUES
       ('team','user','installation','client','grant',0,'["triggers:read"]','["triggers:read"]',NULL),
       ('team','user','revoked','client','old',0,'["triggers:read"]','["triggers:read"]',1)`),
     db.prepare(`INSERT INTO mcp_event_subscriptions VALUES
@@ -121,7 +125,7 @@ describe("D1 email verification pilot", () => {
   it("consumes a token once and rolls back consumption when verification fails", async () => {
     await db.batch([
       db.prepare("INSERT INTO auth_users(id,email) VALUES ('user','user@example.com')"),
-      db.prepare("INSERT INTO auth_verification_tokens VALUES ('digest','user',1000,NULL)"),
+      db.prepare("INSERT INTO auth_verification_tokens(digest,user_id,expires_at,used_at) VALUES ('digest','user',1000,NULL)"),
       db.prepare(`CREATE TRIGGER fail_verification BEFORE UPDATE ON auth_users
         BEGIN SELECT RAISE(ABORT, 'test verification failure'); END`),
     ]);
@@ -451,4 +455,83 @@ it("binds Google signup, linking, factor enrollment and password recovery to a v
   } finally {
     upstream.mockRestore();
   }
+});
+
+it("binds browser consent, token exchange and revocation to an active D1 OAuth installation", async () => {
+  const origin = "https://factorize.test", tenantId = crypto.randomUUID(), userId = crypto.randomUUID();
+  const clientId = "fixture-client", redirectUri = "http://127.0.0.1:18443/callback", password = "oauth-fixture-password";
+  const props: OAuthProps[] = [];
+  const callback = vi.fn(async ({ props: auth }: {props:OAuthProps}) => {
+    props.push(auth);
+    return { redirectTo: redirectUri + "?code=fixture" };
+  });
+  const revoked = vi.fn(async () => {});
+  const env = {
+    DB:db,APP_ORIGIN:origin,SESSION_SIGNING_SECRET:"d1-oauth-fixture",
+    OAUTH_PROVIDER: {
+      parseAuthRequest: async () => ({
+        responseType:"code",clientId,redirectUri,scope:["triggers:read","triggers:write"],state:"fixture-state",
+        codeChallenge:"fixture-challenge",codeChallengeMethod:"S256",
+      }),
+      lookupClient: async () => ({clientName:"Fixture",redirectUris:[redirectUri]}),
+      completeAuthorization:callback,revokeGrant:revoked,
+    },
+  } as unknown as Env;
+  await db.batch([
+    db.prepare("INSERT INTO tenants(id) VALUES (?)").bind(tenantId),
+    db.prepare("INSERT INTO auth_users(id,email,email_verified) VALUES (?,'fixture@example.test',1)").bind(userId),
+    db.prepare("INSERT INTO native_accounts(user_id,tenant_id,username,password_hash) VALUES (?,?,'fixture',?)")
+      .bind(userId,tenantId,await hashPassword(password)),
+  ]);
+  const call = (method: string,path: string,body?: object,cookie = "",auth: OAuthProps | null = null) => {
+    const url = new URL("/api/v1"+path,origin);
+    const request = new Request(url,{
+      method,headers:{Origin:origin,"Content-Type":"application/json",Cookie:cookie},
+      ...(body===undefined ? {} : {body:JSON.stringify(body)}),
+    });
+    return dispatchRest(request,url,env,auth,principal=>new ApiService(env,principal));
+  };
+  const firstCookie = (response: Response) => response.headers.getSetCookie()[0].split(";")[0];
+  const query = "client_id=fixture-client&scope=triggers%3Aread+triggers%3Awrite";
+  const started = await call("POST","/auth/connections",{returnTo:"/authorize?"+query});
+  expect(started.status).toBe(200);
+  const connectionCookie = firstCookie(started);
+  const { connection } = await started.json() as {connection:string};
+  const wrongBrowser = await call("POST","/auth/login",{email:"fixture",password,connection});
+  expect(wrongBrowser.status).toBe(400);
+  const signed = await call("POST","/auth/login",{email:"fixture",password,connection},connectionCookie);
+  expect(signed.status).toBe(200);
+  const browser = firstCookie(signed)+"; "+connectionCookie;
+  const authorizationQuery = query + "&connection=" + connection;
+  const preview = await call("POST","/oauth/consent/preview",{authorizationQuery},browser);
+  expect(preview.status).toBe(200);
+  const {request,signature} = await preview.json() as {request:string;signature:string};
+  const grant = { request,signature,decision:"allow",scopes:["triggers:read","triggers:write"] };
+  const results = await Promise.all(Array.from({length:2},()=>call("POST","/oauth/consent/decision",grant,browser)));
+  expect(results.map(response=>response.status).sort()).toEqual([200,400]);
+  expect(callback).toHaveBeenCalledOnce();
+  const auth = { ...props[0], oauthClientId:clientId, oauthGrantId:"fixture-grant" };
+  expect(await inspectD1OAuthGrant(db,auth,"fixture-grant")).toBeNull();
+
+  const exchange = (grantType: "authorization_code" | "refresh_token", status = 200) =>
+    admitD1OAuth(db,redirectUri,async hook=>{
+      const grant = { props:props[0], userId, clientId, grantType, grantId:"fixture-grant", requestedScope:props[0].scopes };
+      return Response.json(await hook(grant as Parameters<typeof hook>[0]),{status});
+    });
+  expect((await exchange("authorization_code",400)).status).toBe(400);
+  expect(await inspectD1OAuthGrant(db,auth,"fixture-grant")).toBeNull();
+  const activation = await exchange("authorization_code");
+  expect(await activation.json()).toEqual({accessTokenScope:["triggers:read","triggers:write"]});
+  await expect(exchange("authorization_code")).rejects.toThrow();
+  expect((await call("GET","/events",undefined,"",auth)).status).toBe(200);
+  const owner: OAuthProps = { tenantId,userId,authMethod:"session",sessionVersion:0,scopes:["triggers:read","triggers:write"] };
+  const target = "/access/authorizations/"+auth.oauthInstallationId;
+  expect((await call("PUT",target+"/permissions",{scopes:["triggers:read"],expectedRevision:1},"",owner)).status).toBe(200);
+  expect((await call("PUT",target+"/permissions",{scopes:["triggers:read","triggers:write"],expectedRevision:2},"",owner)).status).toBe(200);
+  expect(await (await exchange("refresh_token")).json()).toEqual({accessTokenScope:["triggers:read"]});
+  await expect(call("POST","/events",{name:"denied"},"",auth)).rejects.toMatchObject({ code:"insufficient_scope" });
+  expect((await call("DELETE",target,undefined,"",owner)).status).toBe(200);
+  expect(revoked).toHaveBeenCalledWith("fixture-grant",userId);
+  await expect(exchange("refresh_token")).rejects.toThrow();
+  await expect(call("GET","/events",undefined,"",auth)).rejects.toMatchObject({ status:401 });
 });
