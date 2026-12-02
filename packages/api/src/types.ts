@@ -8,6 +8,7 @@ export type OAuthProps = {
   sessionVersion: number;
   scopes: string[];
   accessTokenId?: string;
+  oidcAccessDigest?: string;
   /** Current provider grant, changed when an installation is reauthorized. */
   oauthGrantId?: string;
   /** Server-issued stable connection anchor; never used as a credential. */
@@ -19,6 +20,7 @@ export type OAuthProps = {
   explicitIntegrationScopes?: boolean;
   /** Expiry of the presented, verified OAuth access token. */
   oauthExpiresAt?: number;
+  portableAttachment?: string;
   vmGrantId?: string;
   vmTokenExpiresAt?: number;
   authMethod?: "session" | "oauth" | "access_token" | "vm";

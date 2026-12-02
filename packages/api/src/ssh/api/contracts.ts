@@ -28,7 +28,7 @@ export const sshExecResult = z.strictObject({
 });
 export type SshTarget = z.infer<typeof sshTarget>;
 export const sshClientAuthority = z.strictObject({
-  tenantId: z.uuid(), userId: z.uuid(), sessionVersion: z.number().int().positive(),
+  tenantId: z.uuid(), userId: z.uuid(), sessionVersion: z.number().int().nonnegative(),
   oauthInstallationId: z.string().min(1).max(512), oauthClientId: z.string().min(1).max(512).optional(),
   oauthGrantId: z.string().min(1).max(512), oauthExpiresAt: z.number().finite().positive(),
 });

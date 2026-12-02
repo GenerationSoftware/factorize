@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import relay from "../../tail-relay/src/index";
+import { describe, expect, it, vi } from "vitest";
 import { generateTailSecret, sanitizeTailEvent, signTailDelivery, suppressTailEvent, tailFingerprint, verifyTailDelivery } from "../src/integrations/application/cloudflare-tail";
 
 describe("Cloudflare Tail ingestion", () => {
@@ -21,6 +22,26 @@ describe("Cloudflare Tail ingestion", () => {
     expect(JSON.stringify(event)).not.toContain("x=y");
     expect(JSON.stringify(event)).not.toContain("raw");
     expect(event.event.request.headers.accept).toBe("json");
+  });
+
+  it("redacts both workload proofs before relay delivery and independently on ingestion", async () => {
+    const headers = { "X-Factorize-Attachment-Proof": "portable-marker", "x-FaCtOrIzE-vM-pRoOf": "fly-marker", accept: "application/json" };
+    const event = { event: { request: { headers } } };
+    const expected = { "X-Factorize-Attachment-Proof": "[redacted]", "x-FaCtOrIzE-vM-pRoOf": "[redacted]", accept: "application/json" };
+    expect(sanitizeTailEvent(event).event.request.headers).toEqual(expected);
+    let sent = "";
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      sent = String(init.body);
+      return new Response();
+    });
+    try {
+      const pending: Promise<unknown>[] = [];
+      await relay.tail([event as unknown as TraceItem], {
+        FACTORIZE_TAIL_DESTINATION: "https://fixture.test", FACTORIZE_TAIL_SECRET: "fixture",
+      }, { waitUntil: (work: Promise<unknown>) => pending.push(work) } as unknown as ExecutionContext);
+      await Promise.all(pending);
+      expect(JSON.parse(sent).event.request.headers).toEqual(expected);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("suppresses relay and ingestion failures and fingerprints repeats", async () => {

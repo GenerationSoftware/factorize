@@ -1,3 +1,4 @@
+import { inspectD1OAuthGrant } from "../../access-control/storage/d1-oauth-installations";
 import { appConfig } from "../../config/runtime";
 import { compile, search } from "@jmespath-community/jmespath";
 import { AgentApiService } from "../../proxy/application/agent-api";
@@ -77,9 +78,13 @@ function deadline<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 async function currentAuth(env: Env, tenantId: string, authority: EvaluatorAuthority, signal: AbortSignal): Promise<OAuthProps> {
   const provider = env.OAUTH_PROVIDER;
   if (!provider) throw new Error("Evaluator authority unavailable");
-  const sql = databaseFor(env).pool;
-  const installation = await deadline(getOAuthInstallation(sql, tenantId, authority.userId, authority.installationId ?? authority.grantId), signal);
-  if (authority.installationId && !installation || installation && (installation.revoked_at || installation.client_id !== authority.clientId ||
+  const sql = () => databaseFor(env).pool;
+  const installation = env.DB ? await deadline(env.DB.prepare(`SELECT id,revoked_at,client_id,active_session_version,active_grant_id
+    FROM oauth_installations WHERE (tenant_id,user_id,id)=(?1,?2,?3)`)
+    .bind(tenantId,authority.userId,authority.installationId??"").first<{
+      id:string;revoked_at:number|null;client_id:string;active_session_version:number|null;active_grant_id:string|null
+    }>(),signal) : await deadline(getOAuthInstallation(sql(), tenantId, authority.userId, authority.installationId ?? authority.grantId), signal);
+  if ((env.DB || authority.installationId) && !installation || installation && (installation.revoked_at || installation.client_id !== authority.clientId ||
       installation.active_session_version !== authority.sessionVersion || !installation.active_grant_id)) throw new Error("Evaluator authority unavailable");
   const grantId = installation?.active_grant_id ?? authority.grantId;
   let cursor: string | undefined;
@@ -91,8 +96,11 @@ async function currentAuth(env: Env, tenantId: string, authority: EvaluatorAutho
       if (grant.userId !== authority.userId || grant.clientId !== authority.clientId || grant.metadata?.tenantId !== tenantId
           || (grant.expiresAt && grant.expiresAt <= Date.now()/1000)) break;
       const { inspectOAuthGrant, scopesForOAuthCredential } = await import("../../transport/mcp/mcp-oauth-auth");
-      const inspection = await deadline(inspectOAuthGrant(sql, { tenantId, ...authority, oauthClientId: authority.clientId, oauthInstallationId: installation?.id }, grant.id), signal);
-      if (inspection.reason) break;
+      const principal={tenantId,...authority,oauthClientId:authority.clientId,oauthInstallationId:installation?.id};
+      const inspection=env.DB?await deadline(inspectD1OAuthGrant(env.DB,principal,grant.id),signal).then(effectiveScopes =>
+        effectiveScopes ? {effectiveScopes} : {reason:"grant_mismatch" as const})
+        :await deadline(inspectOAuthGrant(sql(),principal,grant.id),signal);
+      if ("reason" in inspection && inspection.reason) break;
       const liveScopes = new Set(normalizeScopes(grant.scope));
       const scopes = scopesForOAuthCredential(authority.scopes.filter(scope => liveScopes.has(scope)), inspection).filter(scope => authority.scopes.includes(scope));
       if (!scopes.includes("proxy:use") || !scopes.includes("triggers:write")) break;

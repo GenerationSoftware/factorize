@@ -1,3 +1,4 @@
+import { attachmentRequest } from "./portable/application/session";
 import { awsIssuerResponse } from "./integrations/providers/aws/issuer";
 import { dispatchOAuth, provider, proxyOAuthResponse, withOAuthProvider } from "./auth/transport/worker-oauth";
 import { runScheduledMaintenance } from "./runtime/scheduled-maintenance";
@@ -44,6 +45,9 @@ const backend = { async fetch(request: Request, env: Env, ctx: ExecutionContext)
   const oauth = provider(env);
   const url = new URL(request.url);
   const apiEnv = withOAuthProvider(env);
+  if (request.headers.has("X-Factorize-Attachment-Proof") || ["/api/v1/workloads/redeem", "/api/v1/workloads/heartbeat", "/api/v1/workloads/disconnect"].includes(url.pathname)) {
+    return attachmentRequest(apiEnv, request, (bound, auth) => protectedApiFetch(bound, apiEnv, auth, ctx));
+  }
   if (url.pathname.startsWith("/internal/")) return new Response("Not found", {status: 404});
   if ((url.pathname === "/mcp" || url.pathname.startsWith("/api/v1/")) &&
       (request.headers.has(VM_GRANT_HEADER) || request.headers.has(VM_PROOF_HEADER))) {

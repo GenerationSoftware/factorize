@@ -56,15 +56,15 @@ export function useHetznerIntegration() {
   const error = write.error && <p role="alert">{write.error.message}</p>;
   return {
     count: owner && connection ? 1 : 0,
-    pending: Boolean(owner && query.isPending),
+    pending: Boolean(owner && query.isPending), loadError: query.error,
     rows: owner && connection ? <IntegrationRow kind="hetzner" credentialId="hetzner" name="Hetzner Cloud" detail={connection.name} actions={[
       { label: "View servers", onClick: () => open("inventory") },
       { label: "Replace connection", onClick: () => open("edit") },
       { label: "Delete", destructive: true, onClick: () => open("delete") },
     ]} /> : null,
-    tile: owner && <ProviderTile kind="hetzner" name="Hetzner Cloud" description="Use the native project API through Factorize and check SSH authentication." count={connection ? 1 : 0}
+    tile: owner && <ProviderTile kind="hetzner" name="Hetzner Cloud" description="Use the native project API through Factorize and check SSH authentication." count={query.isSuccess ? (connection ? 1 : 0) : undefined}
       onAdd={() => open("edit")} />,
-    feedback: owner && <>{query.error && <p role="alert">{query.error.message}</p>}{notice && <p role="status">{notice}</p>}</>,
+    feedback: owner && <>{notice && <p role="status">{notice}</p>}</>,
     dialog: owner && <>
       {screen === "edit" && <Dialog title={connection ? "Replace Hetzner Cloud connection" : "Add Hetzner Cloud integration"} close={close} busy={write.isPending}>
         <form autoComplete="off" method="post" className="grid gap-3" onSubmit={event => { event.preventDefault(); write.mutate("save"); }}>

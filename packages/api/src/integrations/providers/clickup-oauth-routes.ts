@@ -1,10 +1,9 @@
 import { fetchWithoutRedirects } from "../../transport/http/fetch-without-redirects";
 import { browserOwner as owner } from "../../auth/transport/browser-owner";
-import { databaseFor } from "../../postgres/database";
 import type { BrowserRouter } from "../../runtime/browser-router";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
-import { signSetupState } from "./github";
-import { ConnectionRepository } from "../../credentials/storage/connection-repository";
+import { readSetupState, signSetupState } from "./github";
+import { providerConnections } from "../../credentials/storage/d1-provider-connections";
 
 export function mountClickupOAuthRoutes(app: BrowserRouter) {
   app.get("/auth/clickup", async (c) => {
@@ -21,7 +20,8 @@ export function mountClickupOAuthRoutes(app: BrowserRouter) {
 
   app.get("/auth/clickup/callback", async (c) => {
     const session = await owner(c), code = c.req.query("code"), state = c.req.query("state");
-    if (!session || !code || !state || state !== getCookie(c, "clickup_oauth_state") || !c.env.CLICKUP_CLIENT_ID || !c.env.CLICKUP_CLIENT_SECRET) return c.text("Invalid ClickUp OAuth state", 400);
+    const verified = state ? await readSetupState(state,c.env.SESSION_SIGNING_SECRET) : null;
+    if (!session || !code || !state || verified?.tenantId!==session.tenantId || verified?.userId!==session.userId || state !== getCookie(c, "clickup_oauth_state") || !c.env.CLICKUP_CLIENT_ID || !c.env.CLICKUP_CLIENT_SECRET) return c.text("Invalid ClickUp OAuth state", 400);
     const tokenResponse = await fetchWithoutRedirects("https://api.clickup.com/api/v2/oauth/token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_id: c.env.CLICKUP_CLIENT_ID, client_secret: c.env.CLICKUP_CLIENT_SECRET, code }) });
     const tokens = await tokenResponse.json() as { access_token?: string };
     if (!tokenResponse.ok || !tokens.access_token) return c.text("ClickUp token exchange failed", 502);
@@ -31,7 +31,7 @@ export function mountClickupOAuthRoutes(app: BrowserRouter) {
     const hookResponse = await fetchWithoutRedirects(`https://api.clickup.com/api/v2/team/${encodeURIComponent(team.id)}/webhook`, { method: "POST", headers: { Authorization: tokens.access_token, "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: `${c.env.APP_ORIGIN}/webhooks/clickup/${encodeURIComponent(session.tenantId)}`, events: ["taskCreated", "taskUpdated", "taskStatusUpdated", "taskAssigneeUpdated", "taskTagUpdated", "taskMoved"] }) });
     const hook = await hookResponse.json() as any;
     if (!hookResponse.ok || !hook.id) return c.text("Could not register the ClickUp webhook", 502);
-    await new ConnectionRepository(databaseFor(c.env), session.tenantId, c.env.CREDENTIAL_ENCRYPTION_KEY).put("clickup", { accessToken: tokens.access_token, teamId: String(team.id), teamName: team.name, webhookId: String(hook.id), webhookSecret: hook.secret });
+    await providerConnections(c.env,session.tenantId).put("clickup", { accessToken: tokens.access_token, teamId: String(team.id), teamName: team.name, webhookId: String(hook.id), webhookSecret: hook.secret });
     deleteCookie(c, "clickup_oauth_state", { path: "/auth/clickup" });
     return c.redirect("/integrations");
   });

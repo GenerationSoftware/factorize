@@ -8,13 +8,13 @@ import { defaultColumn } from "../access-control/permissions";
 const itemTitle = "text-base leading-normal font-semibold";
 const itemSubtitle = "text-sm leading-relaxed text-slate-600 dark:text-slate-400";
 
-export function ProviderTile({kind, name, description, count, onAdd, href}: {kind: string; name: string; description: string; count: number; onAdd?: () => void; href?: string}) {
+export function ProviderTile({kind, name, description, count, onAdd, href}: {kind: string; name: string; description: string; count?: number; onAdd?: () => void; href?: string}) {
   const label = `Add ${name} integration`;
   const plus = <span aria-hidden="true">+</span>;
   return <li className="flex min-h-20 items-center gap-3 border-t border-stone-200 bg-white px-4 py-3 first:border-t-0 dark:border-slate-800 dark:bg-slate-900">
     {href ? <a href={href} className={actionButtonClasses} aria-label={label}>{plus}</a> : <button type="button" className={actionButtonClasses} aria-label={label} onClick={onAdd}>{plus}</button>}
     <IntegrationIcon kind={kind} />
-    <span className="min-w-0 flex-1 text-left"><span className={`block ${itemTitle}`}>{name}</span><span className={`block ${itemSubtitle}`}>{description}</span><span className="block text-xs text-slate-600 dark:text-slate-400">{count} {count === 1 ? "integration" : "integrations"}</span></span>
+    <span className="min-w-0 flex-1 text-left"><span className={`block ${itemTitle}`}>{name}</span><span className={`block ${itemSubtitle}`}>{description}</span>{count !== undefined && <span className="block text-xs text-slate-600 dark:text-slate-400">{count} {count === 1 ? "integration" : "integrations"}</span>}</span>
   </li>;
 }
 export type IntegrationAction = MenuAction;

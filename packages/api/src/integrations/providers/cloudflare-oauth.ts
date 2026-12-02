@@ -1,9 +1,9 @@
 import { lockIntegrationTopology } from "../storage/integration-removal-topology";
 import { appConfig, cloudflareOAuthConfig, signingConfig } from "../../config/runtime";
 import { z } from "zod";
-import { readBrowserSession } from "../../auth/application/browser-session";
+import { readBrowserOwner } from "../../auth/application/browser-session";
 import { requestCookie } from "../../auth/application/session";
-import { IdentityRepository } from "../../auth/storage/identity-repository";
+import { D1CloudflareConnections } from "../storage/d1-cloudflare-connections";
 import { databaseFor, type DatabaseClient } from "../../postgres/database";
 import { decrypt, encrypt } from "../../crypto";
 import { AgentApiError } from "../../proxy/api/agent-api-error";
@@ -52,14 +52,16 @@ export async function startCloudflare(env: Env, owner: Owner) {
   const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
   const state = crypto.randomUUID();
-  await databaseFor(env).transaction(async sql => {
+  const sealedVerifier = await encrypt(verifier, signingConfig(env).credentialKey);
+  if (env.DB) await new D1CloudflareConnections(env.DB, owner.tenantId).start(owner, state, sealedVerifier);
+  else await databaseFor(env).transaction(async sql => {
     await lock(sql, owner.tenantId);
     await sql.query(`INSERT INTO app.cloudflare_oauth_attempts
       (tenant_id,user_id,session_version,state,verifier,expires_at)
       VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '10 minutes')
       ON CONFLICT(tenant_id) DO UPDATE SET user_id=excluded.user_id,session_version=excluded.session_version,state=excluded.state,
         verifier=excluded.verifier,expires_at=excluded.expires_at`,
-      [owner.tenantId, owner.userId, owner.sessionVersion, state, await encrypt(verifier, signingConfig(env).credentialKey)]);
+      [owner.tenantId, owner.userId, owner.sessionVersion, state, sealedVerifier]);
   });
   const target = new URL(oauthOrigin + "/oauth2/auth");
   target.search = new URLSearchParams({ client_id: client.client_id, redirect_uri: appConfig(env).origin + cloudflareCallback,
@@ -79,12 +81,10 @@ export async function cloudflareOAuthCallback(request: Request, env: Env) {
     if (!cloudflareClientCredentials(env)) return result("failed", false, stage);
     stage = "attempt";
     const url = new URL(request.url), state = url.searchParams.get("state"), code = url.searchParams.get("code");
-    const owner = await readBrowserSession(request, env);
+    const owner = await readBrowserOwner(request, env);
     if (!owner || !z.uuid().safeParse(state).success || requestCookie(request, cookieName) !== state) return result("expired", true);
-    const db = databaseFor(env);
-    const member = await new IdentityRepository(db, owner.tenantId).member(owner.userId);
-    if (member?.role !== "owner" || member.sessionVersion !== owner.sessionVersion) return result("expired");
-    const attempt = await db.transaction(async sql => {
+    const d1 = env.DB && new D1CloudflareConnections(env.DB, owner.tenantId);
+    const attempt = d1 ? await d1.consume(owner, state!) : await databaseFor(env).transaction(async sql => {
       await lock(sql, owner.tenantId);
       const row = (await sql.query<{ verifier: string }>(`SELECT verifier FROM app.cloudflare_oauth_attempts
         WHERE tenant_id=$1 AND user_id=$2 AND session_version=$3 AND state=$4 AND verifier IS NOT NULL AND expires_at>clock_timestamp()`,
@@ -98,8 +98,8 @@ export async function cloudflareOAuthCallback(request: Request, env: Env) {
       redirect_uri: appConfig(env).origin + cloudflareCallback, code_verifier: await decrypt(attempt.verifier, signingConfig(env).credentialKey) });
     stage = "storage";
     const encrypted = await seal(credentials, env);
-    if (!await readBrowserSession(request, env)) return result("expired");
-    const saved = await db.transaction(async sql => {
+    if (!await readBrowserOwner(request, env)) return result("expired");
+    const saved = d1 ? await d1.complete(owner, state!, encrypted) : await databaseFor(env).transaction(async sql => {
       await lockIntegrationTopology(sql, owner.tenantId);
       await lock(sql, owner.tenantId);
       const finish = await sql.query(`DELETE FROM app.cloudflare_oauth_attempts a
@@ -132,11 +132,12 @@ export async function cloudflareOAuthCallback(request: Request, env: Env) {
 }
 
 export async function cloudflareState(env: Env, owner: Owner) {
-  const rows = (await databaseFor(env).pool.query<{ id: string; name: string; legacy: boolean }>(
+  const rows = env.DB ? await new D1CloudflareConnections(env.DB, owner.tenantId).list()
+    : (await databaseFor(env).pool.query<{ id: string; name: string; legacy: boolean }>(
     `SELECT id,account_name AS name,account_id IS NOT NULL AS legacy FROM app.cloudflare_connections
      WHERE tenant_id=$1 AND encrypted_credentials IS NOT NULL ORDER BY account_id NULLS FIRST,id`, [owner.tenantId])).rows;
   return cloudflareStatus.parse({ configured: cloudflareSettings(env).configured,
-    connections: rows.map(row => ({ id: row.id, name: row.name, connected: !row.legacy, reconnectRequired: row.legacy })) });
+    connections: rows.map(row => ({ id: row.id, name: row.name, connected: !row.legacy, reconnectRequired: Boolean(row.legacy) })) });
 }
 
 export function cloudflarePath(relative: string) {
@@ -150,9 +151,36 @@ export function cloudflarePath(relative: string) {
   return target.pathname + target.search;
 }
 
+async function d1CloudflareCredentials(env: Env, repository: D1CloudflareConnections, id: string): Promise<Credentials> {
+  const encrypted = await repository.credential(id);
+  if (!encrypted) throw reconnect();
+  const parse = async (value: string) => credentialsSchema.parse(JSON.parse(await decrypt(value, signingConfig(env).credentialKey)));
+  const current = await parse(encrypted);
+  if (current.expiration > Date.now() + 30_000) return current;
+  if (!current.refresh) throw reconnect();
+  const claim = crypto.randomUUID();
+  if (!await repository.claimRefresh(id, encrypted, claim, Date.now())) {
+    const latest = await repository.credential(id);
+    if (!latest) throw reconnect();
+    if (latest !== encrypted) {
+      const refreshed = await parse(latest);
+      if (refreshed.expiration > Date.now() + 30_000) return refreshed;
+    }
+    throw new AgentApiError(503, "unavailable", "A Cloudflare credential refresh is already in progress.");
+  }
+  try {
+    const refreshed = await exchangeCloudflareToken(env, { grant_type: "refresh_token", refresh_token: current.refresh }, current);
+    if (!await repository.completeRefresh(id, claim, await seal(refreshed, env))) throw reconnect();
+    return refreshed;
+  } finally {
+    await repository.releaseRefresh(id, claim);
+  }
+}
+
 export async function cloudflareCredential(env: Env, tenant: string, id: string, relative: string): Promise<OutboundCredential> {
   const path = cloudflarePath(relative);
-  const credentials = await databaseFor(env).transaction(async sql => {
+  const credentials = env.DB ? await d1CloudflareCredentials(env, new D1CloudflareConnections(env.DB, tenant), id)
+    : await databaseFor(env).transaction(async sql => {
     await lock(sql, tenant);
     const row = (await sql.query<{ encrypted_credentials: string | null }>(
       "SELECT encrypted_credentials FROM app.cloudflare_connections WHERE tenant_id=$1 AND id=$2 AND account_id IS NULL",

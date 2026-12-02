@@ -7,6 +7,7 @@ import { ACCESS_SCOPES } from "../../access-control/domain/scopes";
 import { oidcJwks, oidcSigner } from "./oidc-signing";
 import { databaseFor, type DatabaseClient } from "../../postgres/database";
 import type { Session } from "../application/session";
+import { D1OidcRepository, type OidcApp as App, type OidcConsent as Consent, type OidcCredential as Credential } from "../storage/d1-oidc";
 import type { Env, OAuthProps } from "../../types";
 
 const path = "/oauth/apps";
@@ -17,33 +18,6 @@ const browserPage = "/app-consent";
 const uuid = z.uuid();
 const random = () => randomBytes(32).toString("base64url");
 
-type App = {
-  id: string;
-  name: string;
-  tenant_id: string;
-  is_public: boolean;
-  enabled: boolean;
-  redirect_uris: string[];
-  secret_digest: string | null;
-  secret_version: number;
-};
-type Consent = {
-  id: string;
-  app_id: string;
-  redirect_uri: string;
-  challenge: string;
-  state: string | null;
-  nonce: string | null;
-  scopes: string[];
-};
-type Credential = {
-  connection_id: string;
-  tenant_id: string;
-  user_id: string;
-  session_version: number;
-  scopes: string[];
-  email: string;
-};
 type Code = Credential & { challenge: string; redirect_uri: string; nonce: string | null };
 type Refresh = Credential & { access_digest: string; refresh_expires_at: Date };
 
@@ -83,8 +57,8 @@ async function authorize(request: Request, env: Env) {
   if (Array.from(q.keys()).some(key => q.getAll(key).length > 1)) return error("invalid_request");
   const id = q.get("client_id"), uri = q.get("redirect_uri");
   if (!uuid.safeParse(id).success || !uri) return error("invalid_request");
-  const db = databaseFor(env);
-  const app = await findApp(db.pool, id!);
+  const d1 = env.DB ? new D1OidcRepository(env.DB) : null;
+  const app = d1 ? await d1.app(id!) : await findApp(databaseFor(env).pool,id!);
   if (!app?.enabled || !app.secret_digest || !app.redirect_uris.includes(uri)) return error("invalid_request");
   const state = q.get("state"), nonce = q.get("nonce"), challenge = q.get("code_challenge");
   const reject = (cause: string) => go(redirect(uri, { error: cause, state }));
@@ -96,15 +70,27 @@ async function authorize(request: Request, env: Env) {
   const scopes = scopesOf(q.get("scope"));
   if (!scopes.includes("openid") || scopes.some(scope => !scopesSupported.includes(scope))) return reject("invalid_scope");
 
-  await db.pool.query("DELETE FROM app.oidc_requests WHERE id IN (SELECT id FROM app.oidc_requests WHERE expires_at<now() LIMIT 100)");
-  const { rows: [row] } = await db.pool.query<{ id: string }>(`INSERT INTO app.oidc_requests(app_id,redirect_uri,challenge,state,nonce,scopes,expires_at)
-    VALUES($1,$2,$3,$4,$5,$6,now()+interval '10 minutes') RETURNING id`, [app.id, uri, challenge, state, nonce, scopes]);
+  let requestId: string | null;
+  if (d1) {
+    requestId = await d1.createRequest({ app_id:app.id,redirect_uri:uri,challenge,state,nonce,scopes });
+  } else {
+    const db = databaseFor(env);
+    await db.pool.query("DELETE FROM app.oidc_requests WHERE id IN (SELECT id FROM app.oidc_requests WHERE expires_at<now() LIMIT 100)");
+    const { rows: [row] } = await db.pool.query<{ id: string }>(`INSERT INTO app.oidc_requests(app_id,redirect_uri,challenge,state,nonce,scopes,expires_at)
+      VALUES($1,$2,$3,$4,$5,$6,now()+interval '10 minutes') RETURNING id`, [app.id, uri, challenge, state, nonce, scopes]);
+    requestId = row.id;
+  }
+  if (!requestId) return error("invalid_request");
   const page = new URL(browserPage, appConfig(env).origin);
-  page.searchParams.set("request", row.id);
+  page.searchParams.set("request", requestId);
   return go(page.href);
 }
 
 export async function inspectOidcConsent(env: Env, session: Pick<Session, "tenantId">, requestId: string) {
+  if (env.DB) {
+    const pending = await new D1OidcRepository(env.DB).pending(requestId,session.tenantId);
+    return pending ? { appName:pending.appName,scopes:pending.scopes } : null;
+  }
   const db = databaseFor(env);
   const { rows: [pending] } = await db.pool.query<Consent>("SELECT * FROM app.oidc_requests WHERE id=$1 AND decided_at IS NULL AND expires_at>now()", [requestId]);
   if (!pending) return null;
@@ -114,6 +100,12 @@ export async function inspectOidcConsent(env: Env, session: Pick<Session, "tenan
 }
 
 export async function decideOidcConsent(env: Env, session: Pick<Session, "tenantId" | "userId" | "sessionVersion">, input: z.infer<typeof oidcConsentInput>) {
+  if (env.DB) {
+    const code = input.decision === "allow" ? random() : null;
+    const result = await new D1OidcRepository(env.DB).decide(input.requestId,session,code ? await accessTokenDigest(code) : null);
+    if (!result) return null;
+    return redirect(result.redirect_uri, { code, error:code ? null : "access_denied", state:result.state });
+  }
   return databaseFor(env).transaction(async tx => {
     const { rows: [pending] } = await tx.query<Consent>("SELECT * FROM app.oidc_requests WHERE id=$1 AND decided_at IS NULL AND expires_at>now() FOR UPDATE", [input.requestId]);
     if (!pending) return null;
@@ -159,6 +151,10 @@ function claims(credential: Credential) {
     : { sub: credential.user_id };
 }
 
+function tokenDocument(access: string, refresh: string | null, scopes: string[]) {
+  return { access_token: access, token_type: "Bearer", expires_in: 3600, scope: scopes.join(" "), ...(refresh ? { refresh_token: refresh } : {}) };
+}
+
 async function mint(tx: DatabaseClient, app: App, credential: Credential, scopes: string[], refreshUntil?: Date) {
   const access = "fza_" + random();
   const refresh = scopes.includes("offline_access") ? "fzr_" + random() : null;
@@ -166,7 +162,7 @@ async function mint(tx: DatabaseClient, app: App, credential: Credential, scopes
   await tx.query(`INSERT INTO app.oidc_tokens(access_digest,refresh_digest,connection_id,secret_version,scopes,access_expires_at,refresh_expires_at)
     VALUES($1,$2,$3,$4,$5,now()+interval '1 hour',$6)`,
     [await accessTokenDigest(access), refresh ? await accessTokenDigest(refresh) : null, credential.connection_id, app.secret_version, scopes, refreshExpiry]);
-  return { access_token: access, token_type: "Bearer", expires_in: 3600, scope: scopes.join(" "), ...(refresh ? { refresh_token: refresh } : {}) };
+  return tokenDocument(access,refresh,scopes);
 }
 
 async function readForm(request: Request) {
@@ -186,6 +182,34 @@ async function readForm(request: Request) {
   return Array.from(form.keys()).some(key => form.getAll(key).length > 1) ? null : form;
 }
 
+async function tokenD1(env: Env, db: D1OidcRepository, app: App, method: "authorization_code" | "refresh_token", form: URLSearchParams) {
+  const isCode = method === "authorization_code";
+  const code = form.get(isCode ? "code" : "refresh_token");
+  if (!code || !(isCode ? secretPattern : /^fzr_[A-Za-z0-9_-]{43}$/).test(code)) return error("invalid_grant");
+  const digest = await accessTokenDigest(code);
+  const verifier = form.get("code_verifier"), redirectUri = form.get("redirect_uri");
+  if (isCode && (!verifier || !verifierPattern.test(verifier) || !redirectUri)) return error("invalid_grant");
+  const exchange = isCode
+    ? { kind:"code" as const, digest, redirectUri:redirectUri!, challenge:await accessTokenDigest(verifier!) }
+    : { kind:"refresh" as const,digest };
+  const grant = await db.grant(app,exchange);
+  if (!grant) return error("invalid_grant");
+  const scopes = !isCode && form.has("scope") ? scopesOf(form.get("scope")) : grant.scopes;
+  if (!scopes.length || scopes.some(scope=>!grant.scopes.includes(scope))) return error("invalid_scope");
+
+  let idToken: string | undefined;
+  if (isCode) {
+    const sign = await oidcSigner(env), now = Math.floor(Date.now()/1000);
+    idToken = await sign({ ...claims(grant),iss:issuerOf(env),aud:app.id,iat:now,exp:now+300,...(grant.nonce ? {nonce:grant.nonce} : {}) });
+  }
+  const access = "fza_" + random(), refresh = scopes.includes("offline_access") ? "fzr_" + random() : null;
+  const persisted = await db.exchange(app,exchange,grant,{
+    accessDigest:await accessTokenDigest(access),refreshDigest:refresh ? await accessTokenDigest(refresh) : null,scopes,
+    refreshUntil:refresh ? grant.refreshUntil ?? Date.now()+30*86_400_000 : null,
+  });
+  return persisted ? json({ ...tokenDocument(access,refresh,scopes),...(idToken ? {id_token:idToken} : {}) }) : error("invalid_grant");
+}
+
 async function token(request: Request, env: Env) {
   if (request.method !== "POST") return error("invalid_request", 405);
   const form = await readForm(request);
@@ -194,9 +218,11 @@ async function token(request: Request, env: Env) {
   if (!uuid.safeParse(id).success || !secret) return error("invalid_client", 401);
   const method = form.get("grant_type");
   if (method !== "authorization_code" && method !== "refresh_token") return error("unsupported_grant_type");
-  const db = databaseFor(env);
-  const app = await findApp(db.pool, id!);
+  const d1 = env.DB ? new D1OidcRepository(env.DB) : null;
+  const app = d1 ? await d1.app(id!) : await findApp(databaseFor(env).pool,id!);
   if (!app?.enabled || !await matchesSecret(app.secret_digest, secret)) return error("invalid_client", 401);
+  if (d1) return tokenD1(env,d1,app,method,form);
+  const db = databaseFor(env);
   const sign = method === "authorization_code" ? await oidcSigner(env) : null;
 
   await db.pool.query("DELETE FROM app.oidc_codes WHERE digest IN (SELECT digest FROM app.oidc_codes WHERE expires_at<now() LIMIT 100)");
@@ -235,13 +261,18 @@ async function token(request: Request, env: Env) {
   });
 }
 
-async function access(request: Request, env: Env) {
+async function access(request: Request, env: Env): Promise<(Credential & {oidcAccessDigest?:string}) | null> {
   const credential = request.headers.get("Authorization")?.match(/^Bearer (fza_[A-Za-z0-9_-]{43})$/i)?.[1];
   if (!credential) return null;
+  const digest = await accessTokenDigest(credential);
+  if (env.DB) {
+    const row = await new D1OidcRepository(env.DB).access(digest);
+    return row ? { ...row,oidcAccessDigest:digest } : null;
+  }
   const { rows: [row] } = await databaseFor(env).pool.query<Credential>(`SELECT ${identityColumns},t.scopes
     FROM app.oidc_tokens t JOIN app.oauth_app_connections c ON c.id=t.connection_id JOIN app.oauth_apps a ON a.id=c.app_id ${joinedMembership}
     WHERE t.access_digest=$1 AND t.access_expires_at>now() AND t.secret_version=a.secret_version AND ${credentialsActive}`,
-    [await accessTokenDigest(credential)]);
+    [digest]);
   return row ?? null;
 }
 
@@ -249,7 +280,8 @@ export async function oidcApiAuth(request: Request, env: Env): Promise<OAuthProp
   const row = await access(request, env);
   if (!row) return null;
   return { userId: row.user_id, tenantId: row.tenant_id, sessionVersion: row.session_version,
-    authMethod: "access_token", scopes: row.scopes.filter(scope => (ACCESS_SCOPES as readonly string[]).includes(scope)) };
+    authMethod: "access_token", scopes: row.scopes.filter(scope => (ACCESS_SCOPES as readonly string[]).includes(scope)),
+    ...(row.oidcAccessDigest ? { oidcAccessDigest:row.oidcAccessDigest } : {}) };
 }
 
 export async function oidcRequest(request: Request, env: Env): Promise<Response | null> {

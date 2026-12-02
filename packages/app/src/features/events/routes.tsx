@@ -16,7 +16,7 @@ export function eventRoutes(root: AnyRootRoute) {
     createRoute({ getParentRoute: () => root, path: "/events", beforeLoad: guard, loader: loadEvents,
       component: lazyRouteComponent(() => import("./events"), "EventsPage") }),
     createRoute({ getParentRoute: () => root, path: "/events/subscriptions", beforeLoad: guard,
-      component: lazyRouteComponent(() => import("./events"), "SubscriptionsPage") }),
+      loader: () => { throw redirect({ to: "/events" }); } }),
     createRoute({ getParentRoute: () => root, path: "/events/subscriptions/$subscriptionId", beforeLoad: guard,
       component: lazyRouteComponent(() => import("./events"), "SubscriptionPage") }),
     createRoute({ getParentRoute: () => root, path: "/events/$eventId", beforeLoad: guard, loader: loadEvents,

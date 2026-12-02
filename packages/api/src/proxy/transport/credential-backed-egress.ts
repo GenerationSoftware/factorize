@@ -1,7 +1,7 @@
-import { signingConfig } from "../../config/runtime";
 import type { Env } from "../../types";
-import type { Database } from "../../postgres/database";
-import { XConnectionRepository } from "../../credentials/storage/x-connection-repository";
+import { databaseFor } from "../../postgres/database";
+import { xConnections } from "../../credentials/storage/d1-x-connections";
+import { D1AgentIntegrations } from "../storage/d1-agent-integrations";
 import { refreshXProxyToken } from "../../credentials/application/x-proxy-token";
 import { resolveAgentCredential } from "../../credentials/application/agent-credentials";
 import { forwardOutbound } from "./outbound-forwarder";
@@ -34,7 +34,6 @@ export class CredentialBackedEgress {
   constructor(
     private env: Env,
     private tenantId: string,
-    private database: Database,
     private authorize: (integration: string) => Promise<{ integration: AgentIntegration }>,
     private requireIdentity: () => Promise<unknown>,
   ) {}
@@ -64,13 +63,14 @@ export class CredentialBackedEgress {
   }
   async forwardX(connectionId: string, path: string, request: Request, expectedOperationEpoch?: number) {
     await this.requireIdentity();
-    const row = (await this.database.pool.query<{id: string}>("SELECT id FROM app.agent_integrations WHERE tenant_id=$1 AND kind='x' AND credential_id=$2", [this.tenantId, connectionId])).rows[0];
+    const row = this.env.DB ? await new D1AgentIntegrations(this.env.DB, this.tenantId).forCredential("x", connectionId)
+      : (await databaseFor(this.env).pool.query<{id: string}>("SELECT id FROM app.agent_integrations WHERE tenant_id=$1 AND kind='x' AND credential_id=$2", [this.tenantId, connectionId])).rows[0];
     if (!row) throw forbidden();
     const apiGrant = await this.authorize(row.id);
     if (expectedOperationEpoch !== undefined && apiGrant.integration.operation_epoch !== expectedOperationEpoch) throw forbidden();
     const required = xRequiredScope(path, request.method);
     if (!required) throw forbidden();
-    const repository = new XConnectionRepository(this.database, this.tenantId, signingConfig(this.env).credentialKey);
+    const repository = xConnections(this.env, this.tenantId);
     const connection = await repository.get(connectionId);
     if (!connection || connection.status !== "connected") throw forbidden();
     if (!connection.scopes.includes(required) || !connection.grantedScopes.includes(required)) throw new AgentApiError(403, "insufficient_scope", `This X connection does not grant ${required}.`);

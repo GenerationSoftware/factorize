@@ -1,8 +1,8 @@
 import type { ExeConnection } from "../providers/exe";
-import type { AmpConnectionInput, ExeConnectionInput, TailIntegrationInput } from "../../types";
+import type { AmpConnectionInput, Env, ExeConnectionInput, TailIntegrationInput } from "../../types";
 import { signTailDelivery, verifyTailDelivery } from "./cloudflare-tail";
-import type { Database } from "../../postgres/database";
-import { ConnectionRepository } from "../../credentials/storage/connection-repository";
+import { databaseFor } from "../../postgres/database";
+import { providerConnections } from "../../credentials/storage/d1-provider-connections";
 
 const timestamp = () => new Date().toISOString();
 const tailSecret = () => `fztail_${Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => byte.toString(16).padStart(2, "0")).join("")}`;
@@ -10,8 +10,10 @@ const text = (value: unknown) => typeof value === "string" ? value : undefined;
 type AmpConnection = { accessToken: string; project: string; apiBaseUrl?: string };
 
 export class IntegrationService {
-  readonly connections: ConnectionRepository;
-  constructor(private database: Database, private tenantId: string, encryptionKey: string) { this.connections = new ConnectionRepository(database, tenantId, encryptionKey); }
+  readonly connections;
+  constructor(private env: Env, private tenantId: string) {
+    this.connections = providerConnections(env, tenantId);
+  }
 
   async saveExe(value: ExeConnectionInput) {
     const existing = value.connectionId ? await this.connections.get<ExeConnection>(`exe:${value.connectionId}`) : null;
@@ -33,12 +35,25 @@ export class IntegrationService {
     await this.connections.put(`cloudflare-tail:${integrationId}`, { name, signingSecret, createdAt: existing?.createdAt ?? now, updatedAt: now });
     return { integrationId, name, status: "connected", secretConfigured: true, ...(value.generateSecret ? { generatedSecret: signingSecret } : {}) };
   }
+  private async tailReferenceCounts() {
+    if (this.env.DB) {
+      const { results } = await this.env.DB.prepare(`SELECT source.value->>'$.config.integrationId' AS integration_id,
+        count(DISTINCT t.id) AS count FROM triggers t, json_each(t.sources) source WHERE t.tenant_id=?1
+        AND source.value->>'kind'='webhook' AND source.value->>'$.config.provider'='cloudflareTail'
+        GROUP BY integration_id`).bind(this.tenantId).all<{ integration_id: string; count: number }>();
+      return results;
+    }
+    const { rows } = await databaseFor(this.env).pool.query<{ integration_id: string; count: string }>(
+      "SELECT config->>'integrationId' integration_id,count(DISTINCT trigger_id)::text count FROM app.events WHERE tenant_id=$1 AND removed_at IS NULL AND kind='webhook' AND config->>'provider'='cloudflareTail' GROUP BY config->>'integrationId'", [this.tenantId]);
+    return rows;
+  }
+
   async tails(loaded?: Map<string, any> | Promise<Map<string, any>>) {
     const [connections, counts] = await Promise.all([
       loaded ?? this.connections.all(["cloudflare-tail:"]),
-      this.database.pool.query<{ integration_id: string; count: string }>("SELECT config->>'integrationId' integration_id,count(DISTINCT trigger_id)::text count FROM app.events WHERE tenant_id=$1 AND removed_at IS NULL AND kind='webhook' AND config->>'provider'='cloudflareTail' GROUP BY config->>'integrationId'", [this.tenantId]),
+      this.tailReferenceCounts(),
     ]);
-    const byId = new Map(counts.rows.map(row => [row.integration_id, Number(row.count)]));
+    const byId = new Map(counts.map(row => [row.integration_id, Number(row.count)]));
     return [...connections].filter(([kind]) => kind.startsWith("cloudflare-tail:")).map(([kind, value]) => {
       const integrationId = kind.slice(16);
       return { integrationId, name: text(value?.name) ?? "Unnamed Tail integration", status: "connected" as const, secretConfigured: true as const, ...(text(value?.createdAt) ? { createdAt: text(value.createdAt) } : {}), ...(text(value?.updatedAt) ? { updatedAt: text(value.updatedAt) } : {}), referencedTriggerCount: byId.get(integrationId) ?? 0 };

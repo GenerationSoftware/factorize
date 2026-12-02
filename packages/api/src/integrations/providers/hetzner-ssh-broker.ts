@@ -1,9 +1,11 @@
+import { D1NativeAccounts } from "../../auth/storage/d1-native-accounts";
+import { D1SshRecords } from "../../ssh/storage/d1-ssh-records";
+import { hetznerConnections } from "../../credentials/storage/d1-hetzner-connection-repository";
 import { DurableObject } from "cloudflare:workers";
-import { activeHetznerScope } from "../application/hetzner-access";
+import { activeD1HetznerScope, activeHetznerScope } from "../application/hetzner-access";
 import { IdentityRepository } from "../../auth/storage/identity-repository";
 import type { Env } from "../../config/bindings";
 import { signingConfig } from "../../config/runtime";
-import { HetznerConnectionRepository } from "../../credentials/storage/hetzner-connection-repository";
 import { HetznerSshRepository } from "../../credentials/storage/hetzner-ssh-repository";
 import { databaseFor } from "../../postgres/database";
 import { hetznerProbeRequest } from "../application/hetzner-ssh";
@@ -22,23 +24,32 @@ export class HetznerSshBroker extends DurableObject<Env> {
     this.busy = true;
     try {
       const { tenantId, ownerId, authority, sessionVersion, serverId, version } = hetznerProbeRequest.parse(await request.json());
-      const db = databaseFor(this.env), key = signingConfig(this.env).credentialKey;
-      const hosts = new HetznerSshRepository(db, tenantId, key);
-      const projects = new HetznerConnectionRepository(db, tenantId, key);
-      const members = new IdentityRepository(db, tenantId);
-      const host = await hosts.get(serverId);
-      const project = await projects.get();
+      const db = () => databaseFor(this.env);
+      const d1 = this.env.DB && new D1SshRecords(this.env.DB,this.env,tenantId,ownerId);
+      const projects = hetznerConnections(this.env,tenantId);
+      const getHost = () => d1 ? d1.getHost(serverId) : new HetznerSshRepository(db(),tenantId,signingConfig(this.env).credentialKey).get(serverId);
+      const ownerIsActive = async () => {
+        if(this.env.DB){
+          const member=await new D1NativeAccounts(this.env.DB,this.env).identity(ownerId);
+          return member?.tenant_id===tenantId&&member.session_version===sessionVersion;
+        }
+        const member=await new IdentityRepository(db(),tenantId).member(ownerId);
+        return member?.role==="owner"&&member.sessionVersion===sessionVersion;
+      };
+      const [host,project]=await Promise.all([getHost(),projects.get()]);
       if (!host || !project || host.version !== version || host.ownerId !== ownerId || host.connectionRevision !== project.revision) return new Response(null, { status: 404 });
       const valid = await freshHetznerProbe({
         enrolledAddress: host.address,
         lookup: () => createHetznerCloudClient().target(project.token, serverId),
         active: async () => {
-          const [current, currentProject, member] = await Promise.all([hosts.get(serverId), projects.get(), members.member(ownerId)]);
-          if (current?.version !== version || currentProject?.revision !== project.revision || member?.role !== "owner" || member.sessionVersion !== sessionVersion) return false;
+          const [current, currentProject, active] = await Promise.all([getHost(), projects.get(), ownerIsActive()]);
+          if (current?.version !== version || currentProject?.revision !== project.revision || !active) return false;
           if (authority.type === "owner") return true;
           if (current.clientInstallationId !== authority.installationId) return false;
-          return (await activeHetznerScope(db.pool, { tenantId, userId: ownerId, sessionVersion,
-            installationId: authority.installationId, grantId: authority.grantId, expiresAt: authority.expiresAt })) === authority.scope;
+          const caller={tenantId,userId:ownerId,sessionVersion,installationId:authority.installationId,
+            grantId:authority.grantId,expiresAt:authority.expiresAt};
+          const scope=this.env.DB?await activeD1HetznerScope(this.env.DB,caller):await activeHetznerScope(db().pool,caller);
+          return scope===authority.scope;
         },
         authenticate: signal => authenticateHetznerSsh(host, signal),
       });

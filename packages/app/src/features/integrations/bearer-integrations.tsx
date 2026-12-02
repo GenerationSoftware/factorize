@@ -54,13 +54,13 @@ export function useBearerIntegrations(remove: StartIntegrationRemoval, removalBu
   const beginEdit = (record: BearerRecord) => { setOpen(true); clearFields(); setNotice(""); setEditing(record.id); setName(record.name); setOrigin(record.origin); setDescription(record.description ?? ""); };
   const reset = () => { clearFields(); setEditing(null); setName(""); setOrigin(""); setDescription(""); setNotice(""); };
   return {
-    count: records.data?.integrations.length ?? 0, pending: records.isPending,
+    count: records.data?.integrations.length ?? 0, pending: records.isPending, loadError: records.error,
     rows: records.data?.integrations.map(record => <IntegrationRow key={record.id} kind="bearer" credentialId={record.id} name="Bearer API" actionName={record.name} detail={[record.name, record.origin, record.description].filter(Boolean).join(" · ")} actions={[
       {label: "Edit / replace token", onClick: () => beginEdit(record)},
       {label: "Delete", destructive: true, disabled: removalBusy, onClick: () => remove({ kind: "bearer", id: record.id, name: record.name })},
     ]} />),
-    tile: <ProviderTile kind="bearer" name="Bearer API" description="Connect an HTTPS API using a bearer token." count={records.data?.integrations.length ?? 0} onAdd={() => {reset(); setOpen(true);}} />,
-    feedback: <>{records.error && <p role="alert">{records.error.message}</p>}{notice && !open && <p role={save.isError ? "alert" : "status"}>{notice}</p>}</>,
+    tile: <ProviderTile kind="bearer" name="Bearer API" description="Connect an HTTPS API using a bearer token." count={records.data?.integrations.length} onAdd={() => {reset(); setOpen(true);}} />,
+    feedback: <>{notice && !open && <p role={save.isError ? "alert" : "status"}>{notice}</p>}</>,
     dialog: open && <Dialog title={editing ? "Edit bearer integration" : "Add bearer integration"} close={() => {reset(); setOpen(false);}}>
       <p className="text-sm">Stored tokens cannot be viewed. Editing requires a replacement token.</p>
       <form autoComplete="off" method="post" className="mt-3 grid gap-3" onSubmit={event => {event.preventDefault(); setNotice(""); save.mutate();}}>

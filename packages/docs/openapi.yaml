@@ -15,6 +15,10 @@ components:
       type: http
       scheme: bearer
       bearerFormat: OAuth2
+    attachmentProof:
+      type: apiKey
+      in: header
+      name: X-Factorize-Attachment-Proof
     cookieAuth:
       type: apiKey
       in: cookie
@@ -9626,9 +9630,12 @@ paths:
       x-owner-session-required: false
   /api/v1/agent/requests:
     post:
+      security:
+        - bearerAuth: []
+        - attachmentProof: []
       summary: Make an authorized credential-injected API request
       description: |-
-        OAuth requires proxy:use. An enrolled VM sends its short-lived provider OIDC bearer token, X-Factorize-VM-Grant, and a fresh signed request proof in X-Factorize-VM-Proof. Only server-selected origins are used. Integration-wide grants are bounded by upstream credential permissions. Missing requestable access returns HTTP 403 with WWW-Authenticate insufficient_scope, scope and resource_metadata. Upstream status is returned in the result, including non-2xx. Text is UTF-8; other bodies are base64. Responses above 32 KiB are retained for 30 minutes and read in chunks. Revocation prevents subsequent calls and reads, but cannot undo upstream side effects.
+        A portable client may send a signed X-Factorize-Attachment-Proof for its workload; the proxy applies the same workload scopes and provider policy as Fly. OAuth requires proxy:use. An enrolled VM sends its short-lived provider OIDC bearer token, X-Factorize-VM-Grant, and a fresh signed request proof in X-Factorize-VM-Proof. Only server-selected origins are used. Integration-wide grants are bounded by upstream credential permissions. Missing requestable access returns HTTP 403 with WWW-Authenticate insufficient_scope, scope and resource_metadata. Upstream status is returned in the result, including non-2xx. Text is UTF-8; other bodies are base64. Responses above 32 KiB are retained for 30 minutes and read in chunks. Revocation prevents subsequent calls and reads, but cannot undo upstream side effects.
 
         Accepts a scoped bearer token or interactive owner session.
       responses:
@@ -9697,9 +9704,6 @@ paths:
       operationId: post_api_v1_agent_requests
       tags:
         - agent
-      security:
-        - bearerAuth: []
-        - cookieAuth: []
       x-required-scope: []
       x-owner-session-required: false
       requestBody:
@@ -14451,3 +14455,382 @@ paths:
             type: string
             format: uuid
             pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+  /api/v1/workloads/grants:
+    post:
+      summary: Create a portable workload grant from the operator's effective workload permissions
+      responses:
+        "200":
+          description: Create a portable workload grant from the operator's effective workload permissions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  grantId:
+                    type: string
+                    format: uuid
+                    pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                required:
+                  - grantId
+                additionalProperties: false
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "415":
+          $ref: "#/components/responses/Error415"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      description: |-
+        Requires the vms:edit scope.
+
+        Accepts a scoped bearer token or interactive owner session.
+      operationId: post_api_v1_workloads_grants
+      tags:
+        - workloads
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      x-required-scope: vms:edit
+      x-owner-session-required: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                workload:
+                  type: string
+                  format: uuid
+                  pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                permissions:
+                  type: object
+                  properties:
+                    scopes:
+                      maxItems: 100
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
+                  required:
+                    - scopes
+                  additionalProperties: false
+              required:
+                - workload
+                - permissions
+              additionalProperties: false
+  /api/v1/workloads/grants/{grantId}/enrollments:
+    post:
+      summary: Issue a two-minute single-use portable enrollment
+      responses:
+        "200":
+          description: Issue a two-minute single-use portable enrollment
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tenant:
+                    type: string
+                    format: uuid
+                    pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                  workload:
+                    type: string
+                    format: uuid
+                    pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                  attachment:
+                    type: string
+                    format: uuid
+                    pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                  secret:
+                    type: string
+                required:
+                  - tenant
+                  - workload
+                  - attachment
+                  - secret
+                additionalProperties: false
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      description: |-
+        Requires the vms:edit scope.
+
+        An interactive owner session is required; bearer tokens cannot call this operation.
+      operationId: post_api_v1_workloads_grants_grantId_enrollments
+      tags:
+        - workloads
+      security:
+        - cookieAuth: []
+      x-required-scope: vms:edit
+      x-owner-session-required: true
+      parameters:
+        - name: grantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+  /api/v1/workloads/grants/{grantId}:
+    delete:
+      summary: Revoke a portable workload grant
+      responses:
+        "200":
+          description: Revoke a portable workload grant
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revoked:
+                    type: boolean
+                required:
+                  - revoked
+                additionalProperties: false
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      description: |-
+        Requires the vms:edit scope.
+
+        An interactive owner session is required; bearer tokens cannot call this operation.
+      operationId: delete_api_v1_workloads_grants_grantId
+      tags:
+        - workloads
+      security:
+        - cookieAuth: []
+      x-required-scope: vms:edit
+      x-owner-session-required: true
+      parameters:
+        - name: grantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+  /api/v1/workloads/redeem:
+    post:
+      summary: Authenticate portable workload redeem
+      responses:
+        "200":
+          description: Authenticate portable workload redeem
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  active:
+                    type: boolean
+                required:
+                  - active
+                additionalProperties: false
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "415":
+          $ref: "#/components/responses/Error415"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      security:
+        - attachmentProof: []
+      description: |-
+        Requires an ES256 X-Factorize-Attachment-Proof bound to the exact request. See docs/portable-workloads.md.
+
+        Accepts a scoped bearer token or interactive owner session.
+      operationId: post_api_v1_workloads_redeem
+      tags:
+        - workloads
+      x-required-scope: []
+      x-owner-session-required: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                secret:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{43}$
+                key:
+                  type: object
+                  properties:
+                    kty:
+                      type: string
+                      const: EC
+                    crv:
+                      type: string
+                      const: P-256
+                    x:
+                      type: string
+                      pattern: ^[A-Za-z0-9_-]{43}$
+                    y:
+                      type: string
+                      pattern: ^[A-Za-z0-9_-]{43}$
+                  required:
+                    - kty
+                    - crv
+                    - x
+                    - y
+                  additionalProperties: false
+              required:
+                - secret
+                - key
+              additionalProperties: false
+  /api/v1/workloads/heartbeat:
+    post:
+      summary: Authenticate portable workload heartbeat
+      responses:
+        "200":
+          description: Authenticate portable workload heartbeat
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  active:
+                    type: boolean
+                required:
+                  - active
+                additionalProperties: false
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "415":
+          $ref: "#/components/responses/Error415"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      security:
+        - attachmentProof: []
+      description: |-
+        Requires an ES256 X-Factorize-Attachment-Proof bound to the exact request. See docs/portable-workloads.md.
+
+        Accepts a scoped bearer token or interactive owner session.
+      operationId: post_api_v1_workloads_heartbeat
+      tags:
+        - workloads
+      x-required-scope: []
+      x-owner-session-required: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {}
+              additionalProperties: false
+  /api/v1/workloads/disconnect:
+    post:
+      summary: Authenticate portable workload disconnect
+      responses:
+        "200":
+          description: Authenticate portable workload disconnect
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  active:
+                    type: boolean
+                required:
+                  - active
+                additionalProperties: false
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "415":
+          $ref: "#/components/responses/Error415"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      security:
+        - attachmentProof: []
+      description: |-
+        Requires an ES256 X-Factorize-Attachment-Proof bound to the exact request. See docs/portable-workloads.md.
+
+        Accepts a scoped bearer token or interactive owner session.
+      operationId: post_api_v1_workloads_disconnect
+      tags:
+        - workloads
+      x-required-scope: []
+      x-owner-session-required: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {}
+              additionalProperties: false

@@ -3,7 +3,7 @@ import { AgentApiError } from "../../proxy/api/agent-api-error";
 import { XReconnectRequiredError, type XConnectionRepository } from "../storage/x-connection-repository";
 
 /** Refresh under the repository's rotation lock; only trusted egress receives the credential. */
-export async function refreshXProxyToken(repository: XConnectionRepository, connectionId: string) {
+export async function refreshXProxyToken(repository: Pick<XConnectionRepository, "accessToken">, connectionId: string) {
   try {
     return await repository.accessToken(connectionId, async credentials => {
       const response = await fetchWithoutRedirects("https://api.x.com/2/oauth2/token", {

@@ -1,3 +1,4 @@
+import { D1AgentIntegrations } from "../../proxy/storage/d1-agent-integrations";
 import { requiredMcpToolScope } from "./registry";
 import { connectionAccess, requiredIntegrationScope, type AgentIntegration, type ConnectionPolicy } from "../../proxy/application/agent-integration-access";
 import { databaseFor } from "../../postgres/database";
@@ -23,7 +24,8 @@ export async function mcpMissingScopes(env: Env, auth: OAuthProps, body: unknown
   const integration = params?.arguments?.integration;
   if ((name !== "request_api" && name !== "fetch_payload") || typeof integration !== "string" ||
       !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(integration)) return missing;
-  const row = (await databaseFor(env).pool.query<AgentIntegration>(
+  const row = env.DB ? await new D1AgentIntegrations(env.DB, auth.tenantId).get(integration)
+    : (await databaseFor(env).pool.query<AgentIntegration>(
     "SELECT * FROM app.agent_integrations WHERE tenant_id=$1 AND id=$2", [auth.tenantId, integration])).rows[0];
   // Hetzner access comes from the live owner checkbox rather than OAuth scope escalation.
   return row && row.kind !== "hetzner" && connectionAccess(row, auth.scopes, policy, auth.explicitIntegrationScopes) === "requestable" ? ["proxy:use", requiredIntegrationScope(row)] : missing;

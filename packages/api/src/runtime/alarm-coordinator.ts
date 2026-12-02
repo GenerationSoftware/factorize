@@ -1,3 +1,7 @@
+import { nextD1GitHubDelay,processD1GitHubVerifications } from "../triggers/application/d1-webhook-service";
+import { d1DeliveryBatchSize,dispatchD1McpEvents } from "../subscriptions/application/d1-subscription-delivery";
+import { nextD1DeliveryDelay } from "../subscriptions/storage/d1-delivery-leases";
+import { nextD1ScheduleDelay, processD1Schedules } from "../triggers/application/d1-automation-scheduler";
 import { processProxyOperation } from "../proxy/application/proxy-operations";
 import { DurableObject } from "cloudflare:workers";
 import { AutomationScheduler } from "../triggers/application/automation-scheduler";
@@ -27,11 +31,30 @@ export class AlarmCoordinator extends DurableObject<Env> {
       return Response.json({ scheduled: true });
     }
     if (request.method !== "POST" || path !== "/wake") return new Response("Not found", { status: 404 });
-    await this.schedule(); return Response.json({ scheduled: true });
+    await this.schedule(this.env.DB ? await nextD1ScheduleDelay(this.env.DB) : undefined);
+    return Response.json({ scheduled: true });
   }
   async alarm(): Promise<void> {
     const operation = await this.ctx.storage.get<{ tenantId: string; operationId: string }>("operation");
-    if (operation) { await processProxyOperation(this.env, operation.tenantId, operation.operationId); return; }
+    if (operation) {
+      await processProxyOperation(this.eventEnv(), operation.tenantId, operation.operationId);
+      return;
+    }
+    if (this.env.DB) {
+      let delay = 60_000;
+      try {
+        const github = await processD1GitHubVerifications(this.env.DB,this.eventEnv());
+        const schedules = await processD1Schedules(this.env.DB,new Date(),this.eventEnv());
+        const delivered = await dispatchD1McpEvents(this.env.DB,this.eventEnv());
+        await maintainProxyOperations(this.env);
+        await cleanupAgentResponses(this.env);
+        delay = github || schedules || delivered===d1DeliveryBatchSize ? 100 :
+          Math.min(await nextD1ScheduleDelay(this.env.DB),await nextD1DeliveryDelay(this.env.DB),await nextD1GitHubDelay(this.env.DB));
+      } finally {
+        await this.schedule(delay);
+      }
+      return;
+    }
     let backlog = false;
     try {
       try {

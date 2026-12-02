@@ -21,9 +21,9 @@ export const listMcpToolMetadata = () => tools.map(({ name, description, scope }
 
 export function createMcpServer(service: ApiService, subscriptions = true, signal?: AbortSignal): McpServer {
   const server = new McpServer({ name: "factorize", version: "1.0.0" }, {capabilities:{resources:{subscribe:subscriptions},extensions:{[SKILLS_EXTENSION]:{}}}});
-  subscriptionsProtocol(server, service);
   skillsProtocol(server, service);
   eventsProtocol(server, service);
+  subscriptionsProtocol(server, service);
   proxyProtocol(server, service);
   for (const tool of tools) tool.register(server, service, signal);
   return server;

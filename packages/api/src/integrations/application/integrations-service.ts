@@ -1,5 +1,10 @@
+import { inspectD1IntegrationImpact } from "../storage/d1-integration-impact";
+import { D1CloudflareConnections } from "../storage/d1-cloudflare-connections";
+import { hmac } from "../../crypto";
+import { D1BearerConnections } from "../../credentials/storage/d1-bearer-connections";
+import { D1ProviderRemoval } from "./d1-provider-removal";
 import { fetchWithoutRedirects } from "../../transport/http/fetch-without-redirects";
-import { HetznerConnectionRepository } from "../../credentials/storage/hetzner-connection-repository";
+import { hetznerConnections } from "../../credentials/storage/d1-hetzner-connection-repository";
 import { HetznerInventoryService } from "./hetzner-inventory";
 import { exeConnection } from "../api/connection-contracts";
 import { appConfig, signingConfig } from "../../config/runtime";
@@ -19,38 +24,68 @@ import type { Env, OAuthProps } from "../../types";
 import { databaseFor } from "../../postgres/database";
 
 import { CredentialRepository, IntegrationIdempotencyConflictError, IntegrationValidationError, StaleIntegrationRevisionError } from "../../credentials/storage/credential-repository";
-import { XConnectionRepository } from "../../credentials/storage/x-connection-repository";
+import { xConnections } from "../../credentials/storage/d1-x-connections";
 import { createXPKCE, signXOAuthState, validateXOAuthScopes, type XOAuthScope } from "../providers/x-oauth";
-import { GitHubRepository } from "../../credentials/storage/github-repository";
+import { githubInstallations } from "../../credentials/storage/d1-github-installations";
 import { IntegrationService } from "./integration-service";
 import { ProviderCatalog } from "./provider-catalog";
 import { AGENT_SCOPES } from "../../access-control/domain/scopes";
 import { createFlyAccountClient, FlyAccountError, flyConnectionInput } from "../providers/fly-account-client";
-import { FlyConnectionRepository } from "../../credentials/storage/fly-connection-repository";
+import { flyConnections } from "../../credentials/storage/fly-connection-repository";
 import { ServiceError, publicValue } from "../../service-contract";
 
 export class IntegrationsService {
   constructor(private env: Env, private auth: OAuthProps, private authorize: (scope: (typeof AGENT_SCOPES)[number]) => Promise<void>, private authorizeOwnerSession: (scope: (typeof AGENT_SCOPES)[number]) => Promise<void>) {}
 
-  private flyConnections() { return new FlyConnectionRepository(databaseFor(this.env), this.auth.tenantId, signingConfig(this.env).credentialKey); }
+  private flyConnections() { return flyConnections(this.env, this.auth.tenantId); }
 
   private handleFlyAccountError(error: unknown): never {
     if (!(error instanceof FlyAccountError)) throw error;
     throw new ServiceError(error.kind === "auth" ? 401 : error.kind === "organization" ? 403 : 502, "fly_account_error", error.message);
   }
 
-  private integrations() { return new IntegrationService(databaseFor(this.env), this.auth.tenantId, signingConfig(this.env).credentialKey); }
+  private integrations() { return new IntegrationService(this.env, this.auth.tenantId); }
 
-  private providers() { return new ProviderCatalog(databaseFor(this.env), this.env, this.auth.tenantId); }
+  private providers() { return new ProviderCatalog(this.env,this.auth.tenantId); }
 
   private removal() { return new IntegrationRemoval(databaseFor(this.env),this.auth,signingConfig(this.env).sessionSecret,signingConfig(this.env).credentialKey); }
 
   private credentials() { return new CredentialRepository(databaseFor(this.env), this.auth.tenantId, signingConfig(this.env).credentialKey); }
 
-  private xConnections() { return new XConnectionRepository(databaseFor(this.env), this.auth.tenantId, signingConfig(this.env).credentialKey); }
+  private xConnections() { return xConnections(this.env, this.auth.tenantId); }
 
-  private async bearerWrite(input: { id: string; expectedRevision: number; idempotencyKey: string; name: string; origin: string; description: string | null; token?: string; operation: "upsert" | "delete" }) {
-    try { return await this.credentials().write({ ...input, managedSecret: input.token, kind: "bearer" }); }
+  private d1Bearer(db: D1Database) {
+    return new D1BearerConnections(db, this.auth.tenantId, signingConfig(this.env).credentialKey);
+  }
+
+  private async d1CloudflarePreview(db:D1Database,repository: D1CloudflareConnections, id: string) {
+    const current = await repository.removalStamp(id);
+    const stamp = current?.encrypted_credentials;
+    if (!stamp) throw new ServiceError(404, "not_found", "Integration not found.");
+    return { stamp, ...await this.d1RemovalPreview(db,"cloudflare",id,stamp) };
+  }
+
+  private async d1RemovalPreview(db:D1Database,kind:"bearer"|"cloudflare",id:string,stamp:string|number) {
+    const {tenantId,userId,sessionVersion}=this.auth;
+    const {evidence,change,...impact}=await inspectD1IntegrationImpact(db,tenantId,{kind,id});
+    const fingerprint=await hmac(JSON.stringify([tenantId,userId,sessionVersion,kind,id,stamp,evidence,impact]),
+      signingConfig(this.env).sessionSecret);
+    return {change,preview:{fingerprint,sources:[],...impact}};
+  }
+
+  private async d1BearerPreview(db:D1Database,repository:D1BearerConnections,id:string) {
+    const collection=await repository.list();
+    const record=collection.integrations.find(integration=>integration.id===id);
+    if(!record)throw new ServiceError(404,"not_found","Integration not found.");
+    return {record,revision:collection.revision,...await this.d1RemovalPreview(db,"bearer",id,collection.revision)};
+  }
+
+  private async bearerWrite(input: { id: string; expectedRevision: number; idempotencyKey: string; name: string; origin: string; description: string | null; token?: string; operation: "upsert" | "delete" }, mode: "create" | "update") {
+    const change = { ...input, managedSecret: input.token, kind: "bearer" as const };
+    try {
+      if (this.env.DB) return await this.d1Bearer(this.env.DB).write(change, mode);
+      return await this.credentials().write(change);
+    }
     catch (error) {
       if (error instanceof StaleIntegrationRevisionError) throw new ServiceError(409, "stale_revision", `The integration collection changed. Current revision is ${error.currentRevision}.`);
       if (error instanceof IntegrationIdempotencyConflictError) throw new ServiceError(409, "conflict", "The idempotency key was already used for a different integration change.");
@@ -65,7 +100,7 @@ export class IntegrationsService {
     if (parsed.protocol !== "https:" || parsed.origin !== origin || parsed.username || parsed.password) throw new ServiceError(400, "invalid_request", "Integration origin must be an HTTPS origin without credentials, path, query, or fragment.");
   }
 
-  private hetzner() { return new HetznerInventoryService(new HetznerConnectionRepository(databaseFor(this.env), this.auth.tenantId, signingConfig(this.env).credentialKey)); }
+  private hetzner() { return new HetznerInventoryService(hetznerConnections(this.env, this.auth.tenantId)); }
 
   async getHetznerConnection() { await this.authorizeOwnerSession("integrations:read"); return this.hetzner().connection(); }
 
@@ -95,13 +130,13 @@ export class IntegrationsService {
 
   async removeFlyConnection() {
     await this.authorizeOwnerSession("integrations:write");
-    try { return {deleted:(await this.removal().confirm({kind:"fly",id:"fly"})).deleted}; }
-    catch (error) { if (error instanceof AgentApiError && error.status===404) return {deleted:false}; throw error; }
+    try { return {deleted:(await this.confirmRemoval({kind:"fly",id:"fly"})).deleted}; }
+    catch (error) { if ((error instanceof AgentApiError || error instanceof ServiceError) && error.status===404) return {deleted:false}; throw error; }
   }
 
-  async listGitHubInstallations() { await this.authorize("integrations:read"); return publicValue(z.array(githubInstallation), JSON.parse(JSON.stringify(await new GitHubRepository(databaseFor(this.env), this.auth.tenantId).installations()))); }
+  async listGitHubInstallations() { await this.authorize("integrations:read"); return publicValue(z.array(githubInstallation), JSON.parse(JSON.stringify(await githubInstallations(this.env,this.auth.tenantId).installations()))); }
 
-  async listTailIntegrations() { await this.authorize("integrations:read"); return publicValue(z.array(tailIntegration), await new IntegrationService(databaseFor(this.env), this.auth.tenantId, signingConfig(this.env).credentialKey).tails()); }
+  async listTailIntegrations() { await this.authorize("integrations:read"); return publicValue(z.array(tailIntegration), await this.integrations().tails()); }
 
   async cloudflareState() {
     await this.authorizeOwnerSession("integrations:read");
@@ -115,6 +150,13 @@ export class IntegrationsService {
 
   async disconnectCloudflare(id: string) {
     await this.authorizeOwnerSession("integrations:write");
+    if (this.env.DB) {
+      const repository = new D1CloudflareConnections(this.env.DB, this.auth.tenantId);
+      const row = await repository.removalStamp(id);
+      if (!row) throw new ServiceError(404, "not_found", "Integration not found.");
+      if (row.encrypted_credentials) await this.confirmRemoval({kind:"cloudflare",id});
+      return { ok: true as const };
+    }
     try { await this.removal().confirm({kind:"cloudflare",id}); }
     catch (error) {
       if (!(error instanceof AgentApiError) || error.status!==404 || !(await databaseFor(this.env).pool.query(
@@ -128,25 +170,63 @@ export class IntegrationsService {
     return publicValue(z.array(exeConnection), (await this.integrations().status()).exeConnections);
   }
 
-  async integrationStatus() { await this.authorize("integrations:read"); return publicValue(integrationStatus, await this.integrations().status()); }
+  async integrationStatus() {
+    await this.authorize("integrations:read");
+    return publicValue(integrationStatus, await this.integrations().status());
+  }
 
   async saveExeIntegration(input: any) { await this.authorize("integrations:write"); return this.integrations().saveExe(input); }
 
   async previewIntegrationRemoval(input: unknown) {
     await this.authorizeOwnerSession("integrations:write");
-    return this.removal().preview(integrationRemovalTarget.parse(input));
+    const target = integrationRemovalTarget.parse(input);
+    if (this.env.DB) {
+      if (target.kind === "cloudflare") {
+        return (await this.d1CloudflarePreview(this.env.DB,new D1CloudflareConnections(this.env.DB, this.auth.tenantId), target.id)).preview;
+      }
+      if (target.kind === "bearer") return (await this.d1BearerPreview(this.env.DB,this.d1Bearer(this.env.DB),target.id)).preview;
+      return new D1ProviderRemoval(this.env.DB,this.auth,signingConfig(this.env).sessionSecret).preview(target);
+    }
+    return this.removal().preview(target);
   }
 
   async confirmIntegrationRemoval(input: unknown) {
     await this.authorizeOwnerSession("integrations:write");
     const {kind,id,...confirmation} = integrationRemovalConfirmation.parse(input);
-    const result = await this.removal().confirm({kind,id},confirmation);
+    return this.confirmRemoval({kind,id}, confirmation);
+  }
+
+  private async confirmRemoval(target: z.infer<typeof integrationRemovalTarget>, confirmation?: { fingerprint: string; confirmImpact: boolean }) {
+    if (this.env.DB) {
+      const conflict = () => new ServiceError(409, "conflict", "Integration impact changed. Review a new preview before removing it.");
+      if (target.kind === "cloudflare") {
+        const repository = new D1CloudflareConnections(this.env.DB, this.auth.tenantId);
+        const {stamp,preview,change}=await this.d1CloudflarePreview(this.env.DB,repository,target.id);
+        if ((confirmation && confirmation.fingerprint!==preview.fingerprint) || (preview.needsConfirmation && !confirmation?.confirmImpact)
+          || !await repository.disconnect(target.id,stamp,change)) throw conflict();
+        return { deleted: true };
+      }
+      if (target.kind === "bearer") {
+        const repository = this.d1Bearer(this.env.DB);
+        const {record,revision,preview,change}=await this.d1BearerPreview(this.env.DB,repository,target.id);
+        if ((confirmation && confirmation.fingerprint!==preview.fingerprint) || (preview.needsConfirmation && !confirmation?.confirmImpact))
+          throw conflict();
+        try { await repository.removeAtRevision(record,revision,change); }
+        catch (error) {
+          if (error instanceof StaleIntegrationRevisionError || (error instanceof ServiceError && error.status === 404)) throw conflict();
+          throw error;
+        }
+        return { deleted: true };
+      }
+      return new D1ProviderRemoval(this.env.DB,this.auth,signingConfig(this.env).sessionSecret).confirm(target,confirmation);
+    }
+    const result = await this.removal().confirm(target,confirmation);
     return {deleted:result.deleted};
   }
 
   async removeIntegration(kind: "exe" | "amp", id: string) {
     await this.authorize("integrations:write");
-    await this.removal().confirm({kind,id});
+    await this.confirmRemoval({kind,id});
     return {id,deleted:true};
   }
 
@@ -245,6 +325,7 @@ export class IntegrationsService {
 
   async listBearerIntegrations() {
     await this.authorizeOwnerSession("integrations:read");
+    if (this.env.DB) return this.d1Bearer(this.env.DB).list();
     const [revision, records] = await Promise.all([this.credentials().revision(), this.credentials().metadata("bearer")]);
     // Secret values are only read by the server-side credential control path.
     return { revision, integrations: records };
@@ -252,20 +333,28 @@ export class IntegrationsService {
 
   async createBearerIntegration(input: { id: string; expectedRevision: number; idempotencyKey: string; name: string; origin: string; description: string | null; token: string }) {
     await this.authorizeOwnerSession("integrations:write"); this.validateBearerOrigin(input.origin);
-    if ((await this.credentials().metadata("bearer")).some(record => record.id === input.id)) throw new ServiceError(409, "conflict", "Integration already exists.");
-    return this.bearerWrite({ ...input, operation: "upsert" });
+    if (!this.env.DB && (await this.credentials().metadata("bearer")).some(record => record.id === input.id)) throw new ServiceError(409, "conflict", "Integration already exists.");
+    return this.bearerWrite({ ...input, operation: "upsert" }, "create");
   }
 
   async updateBearerIntegration(id: string, input: { expectedRevision: number; idempotencyKey: string; name: string; origin: string; description: string | null; token: string }) {
     await this.authorizeOwnerSession("integrations:write"); this.validateBearerOrigin(input.origin);
-    const existing = (await this.credentials().metadata("bearer")).find(record => record.id === id);
-    if (!existing) throw new ServiceError(404, "not_found", "Integration not found.");
-    return this.bearerWrite({ ...input, id, operation: "upsert" });
+    if (!this.env.DB && !(await this.credentials().metadata("bearer")).some(record => record.id === id)) throw new ServiceError(404, "not_found", "Integration not found.");
+    return this.bearerWrite({ ...input, id, operation: "upsert" }, "update");
   }
 
   async deleteBearerIntegration(id: string, input: { expectedRevision: number; idempotencyKey: string }) {
     await this.authorizeOwnerSession("integrations:write");
     try {
+      if (this.env.DB) {
+        const repository=this.d1Bearer(this.env.DB);
+        const replay=await repository.replayDelete(id,input.idempotencyKey);
+        if (replay) return {id,deleted:true as const,...replay};
+        const {preview,change}=await this.d1BearerPreview(this.env.DB,repository,id);
+        if(preview.needsConfirmation)throw new ServiceError(409,"conflict","Review the integration removal preview before confirming its impact.");
+        const result=await repository.remove(id,input.expectedRevision,input.idempotencyKey,change);
+        return {id,deleted:true as const,...result};
+      }
       const result = await this.removal().confirm({kind:"bearer",id},undefined,input);
       return {id,deleted:true as const,...result.journal!};
     } catch (error) {
@@ -278,7 +367,7 @@ export class IntegrationsService {
 
   async removeTailIntegration(id: string) {
     await this.authorize("integrations:write");
-    await this.removal().confirm({kind:"cloudflareTail",id});
+    await this.confirmRemoval({kind:"cloudflareTail",id});
     return {id,deleted:true};
   }
 
@@ -294,5 +383,7 @@ export class IntegrationsService {
 
   async githubIssueOptions(installationId: number, repositoryId: number) { await this.authorize("integrations:read"); return publicValue(providerOptions, await this.providers().githubIssueOptions(installationId, repositoryId)); }
 
-  async removeGitHubInstallation(id: number) { await this.authorize("integrations:write"); await this.removal().confirm({kind:"github",id:String(id)}); return { id, deleted: true }; }
+  async removeGitHubInstallation(id: number) { await this.authorize("integrations:write"); if (this.env.DB) await new D1ProviderRemoval(this.env.DB,this.auth,signingConfig(this.env).sessionSecret).confirm({kind:"github",id:String(id)});
+    else await this.removal().confirm({kind:"github",id:String(id)});
+    return { id, deleted: true }; }
 }

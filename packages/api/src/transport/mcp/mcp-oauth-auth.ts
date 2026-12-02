@@ -1,3 +1,4 @@
+import { inspectD1OAuthGrant } from "../../access-control/storage/d1-oauth-installations";
 import { appConfig } from "../../config/runtime";
 import { lockIntegrationTopology } from "../../integrations/storage/integration-removal-topology";
 import { OAuthError, type TokenExchangeCallbackOptions } from "@cloudflare/workers-oauth-provider";
@@ -24,8 +25,9 @@ export function mcpOAuthChallenge(env: Env, reason?: Rejection, scopes?: readonl
   });
 }
 type GrantIdentity = Pick<OAuthProps, "tenantId" | "userId" | "sessionVersion" | "oauthInstallationId" | "oauthClientId">;
-type Inspection = { policy?: Policy; installation?: OAuthInstallation; reason?: Rejection };
+type Inspection = { effectiveScopes?: string[]; policy?: Policy; installation?: OAuthInstallation; reason?: Rejection };
 export function scopesForOAuthCredential(credential: string[], result: Inspection) {
+  if (result.effectiveScopes) return credential.filter(scope => result.effectiveScopes!.includes(scope));
   return result.reason ? [] : result.installation ? installationScopes(result.installation, credential) : applyConnectionScopes(credential, result.policy);
 }
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -59,6 +61,8 @@ export function oauthResourceAuthorization(env: Env, auth: OAuthProps, grantId: 
   if (!auth.oauthExpiresAt || !Number.isFinite(auth.oauthExpiresAt) || auth.oauthExpiresAt <= Date.now() / 1000) {
     return Promise.resolve({ reason: "token_expired" as const });
   }
+  if (env.DB) return inspectD1OAuthGrant(env.DB,auth,grantId).then(effectiveScopes =>
+    effectiveScopes ? { effectiveScopes } : { reason:"grant_mismatch" });
   return inspectOAuthGrant(databaseFor(env).pool, auth, grantId);
 }
 

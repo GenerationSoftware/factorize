@@ -25,13 +25,13 @@ export function useFlyIntegration(remove: StartIntegrationRemoval, removalBusy: 
   }, onSuccess: async kind => { if (kind !== "verify") { setToken(""); setOpen(false); await cache.invalidateQueries({ queryKey: ["settings"] }); await cache.invalidateQueries({ queryKey: ["editor"] }); } } });
   const close = () => {setToken(""); setOrganizationSlug(""); setOpen(false); action.reset();};
   return {
-    count: connection.data ? 1 : 0, pending: connection.isPending,
+    count: connection.data ? 1 : 0, pending: connection.isPending, loadError: connection.error,
     rows: connection.data ? [<IntegrationRow key="fly" kind="fly" credentialId="fly" name="Fly.io" detail={`${connection.data.organizationName} (${connection.data.organizationSlug})`} actions={[
       {label: "Edit / verify connection", onClick: () => {action.reset(); setOpen(true);}},
       {label: "Delete", destructive: true, disabled: action.isPending || removalBusy, onClick: () => remove({ kind: "fly", id: "fly", name: "Fly.io" })},
     ]} />] : [],
-    tile: <ProviderTile kind="fly" name="Fly.io" description="Connect the Fly Machines API for MCP clients." count={connection.data ? 1 : 0} onAdd={() => {action.reset(); setOpen(true);}} />,
-    feedback: <>{connection.error && <p role="alert">{connection.error.message}</p>}{!open && action.error && <p role="alert">{action.error.message}</p>}{!open && action.isSuccess && action.data === "save" && <p role="status">Fly.io integration saved.</p>}</>,
+    tile: <ProviderTile kind="fly" name="Fly.io" description="Connect the Fly Machines API for MCP clients." count={connection.isSuccess ? (connection.data ? 1 : 0) : undefined} onAdd={() => {action.reset(); setOpen(true);}} />,
+    feedback: <>{!open && action.error && <p role="alert">{action.error.message}</p>}{!open && action.isSuccess && action.data === "save" && <p role="status">Fly.io integration saved.</p>}</>,
     dialog: open && <Dialog title={connection.data ? "Edit Fly.io integration" : "Add Fly.io integration"} close={close}>
       <form autoComplete="off" method="post" className="mt-4 grid gap-3" onSubmit={event => {event.preventDefault(); action.mutate("save");}}>
         <Label>Fly organization slug <Input required disabled={action.isPending} value={organizationSlug || connection.data?.organizationSlug || ""} onChange={event => {setOrganizationSlug(event.target.value); action.reset();}} /></Label>

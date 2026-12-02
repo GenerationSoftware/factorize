@@ -1,3 +1,4 @@
+import { D1AccessTokenRepository } from "../storage/d1-access-token-repository";
 import { normalizeScopes } from "../domain/scopes";
 import type { Env, OAuthProps } from "../../types";
 import { databaseFor } from "../../postgres/database";
@@ -28,11 +29,15 @@ export function accessTokenTenant(token: string): string | null {
   } catch { return null; }
 }
 
+export function accessTokensFor(env: Env, tenantId: string) {
+  return env.DB ? new D1AccessTokenRepository(env.DB, tenantId) : new AccessTokenRepository(databaseFor(env), tenantId);
+}
+
 export async function authenticateAccessToken(request: Request, env: Env): Promise<OAuthProps | null> {
   const authorization = request.headers.get("Authorization");
   if (!authorization?.startsWith("Bearer fzt_")) return null;
   const token = authorization.slice(7), tenantId = accessTokenTenant(token);
   if (!tenantId) return null;
-  const auth = await new AccessTokenRepository(databaseFor(env), tenantId).authenticate(await accessTokenDigest(token));
+  const auth = await accessTokensFor(env, tenantId).authenticate(await accessTokenDigest(token));
   return auth ? { ...auth, scopes: normalizeScopes(auth.scopes), authMethod: "access_token" } : null;
 }

@@ -48,7 +48,7 @@ export class ProtectedApiHandler extends WorkerEntrypoint<Env, OAuthProps> {
       }
       // Props describe original consent. The presented token may be narrowed.
       const tokenScopes = normalizeScopes(token.scope).filter(scope => normalizeScopes(auth.scopes).includes(scope));
-      if (!auth.oauthInstallationId) await adoptLegacyCredential(this.env, auth, token.grantId, token.grant.clientId);
+      if (!this.env.DB && !auth.oauthInstallationId) await adoptLegacyCredential(this.env, auth, token.grantId, token.grant.clientId);
       auth = {...auth, authMethod: "oauth", scopes: tokenScopes, oauthGrantId: token.grantId, oauthClientId: token.grant.clientId, oauthExpiresAt: token.expiresAt};
     }
     return protectedApiFetch(request, this.env, auth, this.ctx);

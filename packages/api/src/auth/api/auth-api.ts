@@ -1,3 +1,5 @@
+import { D1GoogleSignIn } from "../application/d1-google-sign-in";
+import { D1Totp } from "../application/d1-totp";
 import { appConfig, googleConfig, signingConfig } from "../../config/runtime";
 import { beginTotpEnrollment, beginTotpLogin, clearTotpEnrollCookie, clearTotpLoginCookie, disableTotp, enableTotp, finishTotpLogin, totpStatus } from "../application/totp";
 import { clearGoogleCookie, finishGooglePassword, finishGoogleSignIn, googleEnabled, googlePending, googleUsernameAvailable, redeemGoogleCallback, requestGoogleEmail, startGoogleSignIn, verifyGoogleEmail, type GoogleIdentity } from "../application/google-sign-in";
@@ -7,6 +9,7 @@ import { connectionFor, originalBrowser, startConnection, connectionDestination 
 import { inspectDevice, decideDevice, deviceConsentSignature, safeEqual } from "../transport/device-oauth";
 import { ConsentPreviewError, consentPreview, consentDecision, consentPreviewInput, consentDecisionInput } from "../application/consent-api";
 import { serialize } from "hono/utils/cookie";
+import { D1NativeAccounts } from "../storage/d1-native-accounts";
 import { AuthRepository } from "../storage/auth-repository";
 import { IdentityRepository } from "../storage/identity-repository";
 import { databaseFor } from "../../postgres/database";
@@ -59,6 +62,7 @@ export async function executeAuth(action: AuthAction, request: Request, env: Env
   // These operations use browser cookies only. Ignore neither a bad bearer nor a
   // good bearer and silently fall back to a potentially unrelated browser identity.
   if (request.headers.has("Authorization")) return failure(403, "An interactive browser session is required.");
+  if (env.DB) return executeD1Auth(env.DB, action, request, env, input);
   if (action === "totp-challenge") {
     const result = await finishTotpLogin(request, env, authInputs.totpCode.parse(input).code);
     if ("status" in result) return failure(result.status, result.message);
@@ -294,6 +298,241 @@ export async function executeAuth(action: AuthAction, request: Request, env: Env
   return result.status < 300 ? authJson({ ok: true }) : failure(result.status, "error" in result.body ? result.body.error ?? "Request failed." : "Request failed.");
 }
 
+async function executeD1Auth(db: D1Database, action: AuthAction, request: Request, env: Env, input: Record<string, unknown>) {
+  const repo = new D1NativeAccounts(db, env);
+  const totp = new D1Totp(db, env);
+  const google = new D1GoogleSignIn(db, env);
+  const unavailable = () => authJson({ error: { code: "unavailable", message: "This authentication method is temporarily unavailable." } }, 503);
+  const pending = typeof input.connection === "string" ? await connectionFor(env,input.connection) : null;
+  if (typeof input.connection === "string" && !pending && action!=="connection-resume") {
+    return failure(400,"Invalid or expired connection. Restart connecting from your MCP client.");
+  }
+  if (pending && !await originalBrowser(request,env,pending)) return failure(400,"Open the connection in the original browser.");
+
+  switch (action) {
+    case "connection-start": {
+      try {
+        const started = await startConnection(request,env,String(input.returnTo));
+        if (started) {
+          const {cookie,...data} = started;
+          const response = authJson(data);
+          response.headers.append("Set-Cookie",cookie);
+          return response;
+        }
+      } catch { /* The request was not a valid verifiable client authorization. */ }
+      return failure(400,"Invalid or expired MCP request. Restart connecting from your client.");
+    }
+    case "connection-resume": {
+      if (!pending) return failure(400,"This connection expired. Restart connecting from your client.");
+      const session = await readBrowserSession(request,env);
+      const owner = session && await repo.identity(session.userId);
+      if (owner && session && owner.user_id===pending.user_id && owner.session_version===session.sessionVersion &&
+          owner.tenant_id===session.tenantId) return authJson({ ok:true,returnTo:connectionDestination(pending) });
+      if (pending.user_id && pending.ready_version!==null) {
+        const actor = await repo.identity(pending.user_id);
+        if (!actor || actor.session_version!==pending.ready_version) return failure(403,"This verification session was revoked.");
+        const resumed = await db.prepare(`UPDATE native_oauth_connections SET ready_version=NULL
+          WHERE id=?1 AND user_id=?2 AND ready_version=?3 AND expires_at>?4 AND used_at IS NULL RETURNING id`)
+          .bind(pending.id,actor.user_id,actor.session_version,Date.now()).first();
+        if (resumed) return d1SignedIn(env,totp,d1Identity(actor),connectionDestination(pending));
+      }
+      return authJson({ok:true,pending:true,clientName:pending.client_name,expiresAt:pending.expires_at.toISOString()});
+    }
+    case "totp-challenge": {
+      const result = await totp.finishLogin(request,authInputs.totpCode.parse(input).code);
+      if ("status" in result) return failure(result.status,result.message);
+      const response = await issueSession(env,result.identity,{ ok: true, returnTo: result.returnTo });
+      response.headers.append("Set-Cookie",clearTotpLoginCookie(env));
+      return response;
+    }
+    case "google-available": return authJson({ enabled: googleEnabled(env) });
+    case "google-start": {
+      if (!googleEnabled(env)) return unavailable();
+      const limited = await limitGoogleStart(request,env);
+      if (limited) return limited;
+      const { returnTo } = authInputs.googleStart.parse(input);
+      const started = await google.start(pending ? connectionDestination(pending) : returnTo ? safeReturnTo(returnTo) : "/settings/profile");
+      const response = authJson({ authorizationUrl: started.authorizationUrl });
+      response.headers.append("Set-Cookie",started.cookie);
+      return response;
+    }
+    case "google-pending": {
+      const value = await google.pending(request);
+      return value ? authJson(value) : failure(400,"This Google sign-in expired. Start again from Factorize.");
+    }
+    case "google-email-request":
+      return await google.requestEmail(request) ? authJson({ ok:true }) : failure(400,"This Google sign-in expired. Start again from Factorize.");
+    case "google-email-verify":
+      return await google.verifyEmail(request,authInputs.verify.parse(input).token) ? authJson({ ok:true })
+        : failure(400,"This link is invalid or expired. Open it in the browser where you started Google signup, or start again.");
+    case "google-username": {
+      const available = await google.usernameAvailable(request,authInputs.googleUsername.parse(input).username);
+      return available === null ? failure(400,"This Google sign-in expired. Start again from Factorize.") : authJson({ available });
+    }
+    case "google-finish":
+    case "google-password-complete": {
+      const result = action === "google-finish" ? await google.finish(request,authInputs.googleFinish.parse(input))
+        : await google.finishPassword(request,authInputs.reset.parse(input));
+      if ("status" in result) return failure(result.status,result.message);
+      const response = await d1SignedIn(env,totp,result.identity,"returnTo" in result && typeof result.returnTo === "string" ? result.returnTo : "/settings/password");
+      response.headers.append("Set-Cookie",clearGoogleCookie(env));
+      return response;
+    }
+    case "signup": {
+      const { email, username, password } = authInputs.signup.parse(input);
+      const result = await repo.signup(email, username, password, pending?.id);
+      return result === "username_taken" ? failure(409, "That username is already taken.") : authJson({ ok: true }, 202);
+    }
+    case "verification-request":
+    case "reset-request": {
+      const { email } = authInputs.request.parse(input);
+      await repo.requestEmail(email, action === "verification-request" ? "verify" : "reset", pending?.id);
+      return authJson({ ok: true });
+    }
+    case "verification":
+    case "reset": {
+      const row = action === "verification" ? await repo.verify(authInputs.verify.parse(input).token)
+        : await repo.reset(authInputs.reset.parse(input).token, String(input.password));
+      if (!row) return failure(400,"The link is invalid or expired.");
+      const connection = row.connection_id && await connectionFor(env,row.connection_id);
+      if (connection && connection.user_id===row.user_id) {
+        if (await originalBrowser(request,env,connection)) return d1SignedIn(env,totp,d1Identity(row),connectionDestination(connection));
+        // Cross-browser verification makes a handoff available only to the
+        // browser already holding the connection credential.
+        await db.prepare(`UPDATE native_oauth_connections SET ready_version=?2 WHERE id=?1 AND expires_at>?3 AND used_at IS NULL`)
+          .bind(connection.id,row.session_version,Date.now()).run();
+        return authJson({ ok:true,crossBrowser:true });
+      }
+      return d1SignedIn(env,totp,d1Identity(row),"/settings/profile");
+    }
+    case "login": {
+      const { email, password, returnTo } = authInputs.login.parse(input);
+      const row = await repo.login(email, password);
+      if (!row) return failure(401, "Invalid username, email, or password.");
+      if (!row.email_verified) return failure(403, "Verify your email before signing in. You can resend the verification email below.");
+      if (pending?.user_id && pending.user_id!==row.user_id) return failure(403,"Sign in with the account used for this connection.");
+      return d1SignedIn(env,totp,d1Identity(row),pending ? connectionDestination(pending) :
+        returnTo ? safeReturnTo(returnTo) : "/settings/profile");
+    }
+    case "logout": {
+      await revokeBrowserSession(request, env);
+      const response = authJson({ ok: true });
+      response.headers.append("Set-Cookie", clearTotpLoginCookie(env));
+      response.headers.append("Set-Cookie", sessionCookie(env, "", 0));
+      return response;
+    }
+    case "device-preview":
+    case "device-decision":
+    case "consent-preview":
+    case "consent-decision":
+    case "totp-google":
+    case "totp-status":
+    case "totp-begin":
+    case "totp-enable":
+    case "totp-disable":
+    case "session":
+    case "password-set-request":
+    case "profile":
+    case "profile-update":
+    case "password": {
+      const session = await readBrowserSession(request, env);
+      const row = session && await repo.identity(session.userId);
+      if (!session || !row || row.tenant_id !== session.tenantId || row.session_version !== session.sessionVersion) {
+        return action === "session" ? authJson({ authenticated: false }) : failure(401, "Sign in to manage your account.");
+      }
+      if (action === "session") return authJson(sessionResponse.parse({
+        authenticated: true, user: { id: row.user_id, email: row.email },
+        team: { id: row.tenant_id, name: null, role: "owner" }, capabilities: ["triggers:read", "triggers:write", "team:read", "team:write", "integrations:read", "integrations:write"],
+        hasPassword: !!row.password_hash, googleManagedRecovery: !!row.google_managed, expiresAt: new Date(session.exp * 1000).toISOString(),
+      }));
+      if (action === "device-preview" || action === "device-decision") {
+        if (!env.OAUTH_PROVIDER) return unavailable();
+        const preview = await inspectDevice(env,String(input.userCode));
+        if (!preview) return failure(400,"This device request is invalid, expired, or already completed.");
+        const signature = await deviceConsentSignature(env,session,preview);
+        if (action === "device-preview") return authJson({...preview,signature});
+        if (!safeEqual(String(input.signature),signature)) return failure(403,"Invalid device consent.");
+        const result = await decideDevice(env,env.OAUTH_PROVIDER,session,preview.userCode,input.decision as "allow" | "deny");
+        return result ? authJson(result) : failure(400,"This device request has expired or already completed.");
+      }
+      if (action === "consent-preview" || action === "consent-decision") {
+        try {
+          const value = action === "consent-preview" ? await consentPreview(env,session,consentPreviewInput.parse(input),request)
+            : await consentDecision(env,session,consentDecisionInput.parse(input),request);
+          return value ? authJson(value) : failure(400,"This approval is no longer current. Restart from your MCP client.");
+        } catch (error) {
+          if (error instanceof ConsentPreviewError) return failure(400,error.message);
+          throw error;
+        }
+      }
+      if (action === "password-set-request") {
+        if (!googleEnabled(env)) return unavailable();
+        if (!row.google_linked) return failure(400,"Use password recovery for this account.");
+        if (row.password_hash && !row.google_managed) return failure(409,"You already have a password. Use Change password instead.");
+        const limited = await limitGoogleStart(request,env);
+        if (limited) return limited;
+        const started = await google.start("/settings/password",session.userId);
+        const response = authJson({ authorizationUrl:started.authorizationUrl });
+        response.headers.append("Set-Cookie",started.cookie);
+        return response;
+      }
+      if (action === "totp-status") return authJson(await totp.status(request,session,row.password_hash,!!row.google_linked));
+      if (action === "totp-google") {
+        if (row.password_hash || !row.google_linked || !googleEnabled(env)) return failure(403,"Confirm your current password instead.");
+        const limited = await limitGoogleStart(request,env);
+        if (limited) return limited;
+        const started = await google.start("/settings/two-factor",session.userId,session.sessionVersion);
+        const response = authJson({ authorizationUrl:started.authorizationUrl });
+        response.headers.append("Set-Cookie",started.cookie);
+        return response;
+      }
+      if (action === "totp-begin") {
+        const result = await totp.beginEnrollment(request,session,row.password_hash,authInputs.totpBegin.parse(input).password);
+        if ("status" in result) return failure(result.status,result.message);
+        const response = authJson({secret:result.secret,uri:result.uri});
+        response.headers.append("Set-Cookie",result.cookie);
+        return response;
+      }
+      if (action === "totp-enable" || action === "totp-disable") {
+        const result = action === "totp-enable"
+          ? await totp.enable(request,session,authInputs.totpEnroll.parse(input).code)
+          : await totp.disable(request,session,row.password_hash,authInputs.totpDisable.parse(input));
+        if ("status" in result) return failure(result.status,result.message);
+        const response = await issueSession(env,result.identity,
+          "recoveryCodes" in result ? { ok: true, recoveryCodes: result.recoveryCodes } : { ok: true });
+        response.headers.append("Set-Cookie",clearTotpEnrollCookie(env));
+        return response;
+      }
+      if (action === "password") {
+        const { currentPassword, password } = authInputs.change.parse(input);
+        if (!await repo.changePassword(row, currentPassword, password)) return failure(401, "Current password is incorrect.");
+        const response = authJson({ ok: true });
+        response.headers.append("Set-Cookie", sessionCookie(env, "", 0));
+        return response;
+      }
+      if (action === "profile") return authJson({ email: row.email, username: row.username });
+      const username = String(input.username);
+      return await repo.updateUsername(row.user_id, username)
+        ? authJson({ email: row.email, username }) : failure(409, "That username is already taken.");
+    }
+    default: return unavailable();
+  }
+}
+
+async function d1SignedIn(env: Env, totp: D1Totp, identity: GoogleIdentity, returnTo: string) {
+  const challenge = await totp.beginLogin(identity,returnTo);
+  if (challenge === false) return failure(429, "Too many two-factor requests. Wait five minutes and try again.");
+  if (challenge === null) return issueSession(env,identity,{ ok: true, returnTo });
+  const response = authJson({ ok: true, returnTo: "/auth/two-factor" });
+  response.headers.append("Set-Cookie",sessionCookie(env,"",0));
+  response.headers.append("Set-Cookie",challenge);
+  return response;
+}
+
+function d1Identity(row: { user_id: string; tenant_id: string; email: string; session_version: number }): GoogleIdentity {
+  return { userId: row.user_id, tenantId: row.tenant_id, email: row.email, sessionVersion: row.session_version };
+}
+
 async function bindInteractiveConnection(env: Env, id: string, userId: string) {
   return !!(await databaseFor(env).pool.query(`UPDATE app.oauth_connections SET user_id=$2,ready=false
     WHERE id=$1 AND (user_id IS NULL OR user_id=$2) AND expires_at>now() AND used_at IS NULL RETURNING id`, [id, userId])).rows.length;
@@ -323,6 +562,19 @@ export async function googleSignInCallback(request: Request, env: Env) {
     return redirect("/auth/login?google=failed");
   }
   try {
+    if (env.DB) {
+      const result = await new D1GoogleSignIn(env.DB,env).callback(request);
+      if ("status" in result) return redirect(result.status === 409 ? "/auth/login?google=collision" : "/auth/login?google=failed");
+      if ("totpSettings" in result) return redirect("/settings/two-factor");
+      if ("pending" in result) return redirect("/auth/google");
+      const signed = await d1SignedIn(env,new D1Totp(env.DB,env),result.identity,result.returnTo);
+      if (!signed.ok) return redirect("/auth/login?google=failed");
+      const { returnTo } = loginSuccess.parse(await signed.json());
+      const response = redirect(returnTo);
+      for (const cookie of signed.headers.getSetCookie()) response.headers.append("Set-Cookie",cookie);
+      response.headers.append("Set-Cookie",clearGoogleCookie(env));
+      return response;
+    }
     const result = await redeemGoogleCallback(request, env);
     if ("status" in result) return redirect(result.status === 409 ? "/auth/login?google=collision" : result.status === 403 ? "/auth/login?google=account" : "/auth/login?google=failed");
     if ("totpSettings" in result) return redirect("/settings/two-factor");

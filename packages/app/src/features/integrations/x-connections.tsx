@@ -92,7 +92,7 @@ export function useXConnections() {
 
   const close = () => {setOpen(false); setReplaceId(null); setName(""); setClientId(""); setClientSecret(""); setReplacementClientId(""); setReplacementSecret(""); setError(null);};
   return {
-    count: connections.data?.length ?? 0, pending: connections.isPending,
+    count: connections.data?.length ?? 0, pending: connections.isPending, loadError: connections.error,
     rows: connections.data?.map(connection => <IntegrationRow key={connection.id} kind="x" credentialId={connection.id} name="X" actionName={`X · ${connection.name}`} detail={[connection.name, connection.accountHandle && `@${connection.accountHandle}`, connection.accountId].filter(Boolean).join(" · ")} status={connection.status === "connected" ? undefined : connection.status === "reconnect_required" ? "Needs attention" : connection.status === "revoked" ? "Disconnected" : "Setup incomplete"} actions={connection.status === "revoked" ? [] : [
       ...(connection.status !== "connected" ? [{label: "Connect X", disabled: authorize.isPending, onClick: () => {setError(null); authorize.mutate(connection.id);}}] : []),
       {label: "Test connection", disabled: testConnection.isPending || connection.status !== "connected", onClick: () => {setError(null); setNotice(null); testConnection.mutate(connection.id);}},
@@ -101,8 +101,8 @@ export function useXConnections() {
       {connection.grantedScopes.length > 0 && <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">Granted permissions: {connection.grantedScopes.join(", ")}</p>}
       {connection.status === "revoked" && <p className="mt-2 text-sm">Disconnected. Create a new connection to use X again.</p>}
     </IntegrationRow>),
-    tile: <ProviderTile kind="x" name="X" description="Connect your X developer app and account." count={connections.data?.length ?? 0} onAdd={() => {close(); setScopes(suggested); setOpen(true);}} />,
-    feedback: <>{notice && <p role="status" className="mt-3 text-sm">{notice}</p>}{connections.error && <p role="alert">{connections.error.message}</p>}{error && !open && !replaceId && <p role="alert">{error}</p>}</>,
+    tile: <ProviderTile kind="x" name="X" description="Connect your X developer app and account." count={connections.data?.length} onAdd={() => {close(); setScopes(suggested); setOpen(true);}} />,
+    feedback: <>{notice && <p role="status" className="mt-3 text-sm">{notice}</p>}{error && !open && !replaceId && <p role="alert">{error}</p>}</>,
     dialog: <>{open && <Dialog title="Add X integration" close={close}><div className="space-y-5">
 
       <div><h3 className="text-lg font-semibold">Set up your X developer app</h3><ol className="ml-5 list-decimal space-y-2 text-sm text-slate-700 dark:text-slate-300">

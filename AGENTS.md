@@ -43,4 +43,4 @@ production or a shared database. The bootstrap refuses remote database URLs.
 - Run `npm run check:boundaries` to validate imports, including dynamic imports and type imports. Do not add aliases or build configuration that bypasses these boundaries.
 - Application HTML belongs to the static frontend. Backend protocol/form compatibility handlers may redirect or return JSON/text but must not generate UI HTML.
 - Keep full-list/detail/trace and conditional-write omission compatibility for external REST/MCP clients.
-- Deploy the documented additive API anchor before static cutover; preserve Worker identity/bindings/migrations and retain old hashed assets. Follow the release and rollback gates in `docs/package-migration.md`.
+- Deploy the documented additive API anchor before static cutover; preserve Worker identity/bindings/migrations. Follow the release and rollback gates in `docs/package-migration.md`.
