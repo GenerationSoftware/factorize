@@ -26,6 +26,7 @@ export async function runScheduledMaintenance(env: Env) {
         env.DB.prepare("DELETE FROM native_oauth_connections WHERE expires_at<=?1").bind(now),
         env.DB.prepare("DELETE FROM native_oauth_previews WHERE expires_at<=?1").bind(now),
         env.DB.prepare("DELETE FROM native_oauth_issuances WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM native_device_authorizations WHERE expires_at<=?1").bind(now),
       ]);
       await pruneD1Totp(env.DB,now);
       if (env.SCHEDULER) await env.SCHEDULER.get(env.SCHEDULER.idFromName("global")).fetch("https://scheduler/wake", { method: "POST" });

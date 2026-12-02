@@ -1,3 +1,4 @@
+import { DEVICE_GRANT, deviceAuthorization, deviceToken } from "../src/auth/transport/device-oauth";
 import { dispatchD1McpEvents } from "../src/subscriptions/application/d1-subscription-delivery";
 import { admitD1OAuth } from "../src/transport/mcp/d1-oauth-admission";
 import { inspectD1OAuthGrant } from "../src/access-control/storage/d1-oauth-installations";
@@ -537,6 +538,39 @@ it("binds browser consent, token exchange and revocation to an active D1 OAuth i
   expect(revoked).toHaveBeenCalledWith("fixture-grant",userId);
   await expect(exchange("refresh_token")).rejects.toThrow();
   await expect(call("GET","/events",undefined,"",auth)).rejects.toMatchObject({ status:401 });
+
+  const device = await deviceAuthorization(new Request(origin+"/oauth/device_authorization",{
+    method:"POST",body:new URLSearchParams({client_id:clientId,scope:"triggers:read"}),
+  }),env,env.OAUTH_PROVIDER!,["triggers:read","triggers:write"]);
+  expect(device.status).toBe(200);
+  const deviceData = await device.json() as {device_code:string;user_code:string};
+  const poll = () => deviceToken(new Request(origin+"/oauth/token",{method:"POST",body:new URLSearchParams({
+    grant_type:DEVICE_GRANT,device_code:deviceData.device_code,client_id:clientId,
+  })}),env,{fetch:async request=>{
+    const form = await request.formData();
+    expect(form.get("code")).toBe("fixture");
+    expect(form.get("redirect_uri")).toBe(redirectUri);
+    return admitD1OAuth(db,redirectUri,async hook => {
+      const deviceGrant = {props:props[1],userId,clientId,grantType:"authorization_code",
+        grantId:"device-fixture-grant",requestedScope:["triggers:read"]};
+      await hook(deviceGrant as Parameters<typeof hook>[0]);
+      return Response.json({access_token:"fixture"});
+    });
+  }},{} as ExecutionContext);
+  expect(await (await poll()).json()).toMatchObject({error:"authorization_pending"});
+  expect(await (await poll()).json()).toMatchObject({error:"slow_down"});
+  const devicePreview = await call("POST","/oauth/device/preview",{userCode:deviceData.user_code},firstCookie(signed));
+  const {signature:deviceSignature} = await devicePreview.json() as {signature:string};
+  const decision = {signature:deviceSignature,userCode:deviceData.user_code,decision:"allow"};
+  const decisions = await Promise.all(Array.from({length:2},()=>
+    call("POST","/oauth/device/decision",decision,firstCookie(signed))));
+  expect(decisions.map(result=>result.status).sort()).toEqual([200,400]);
+  await db.prepare("UPDATE native_device_authorizations SET record=json_set(record,'$.lastPolledAt',0) WHERE device_code=?1")
+    .bind(deviceData.device_code).run();
+  expect(await (await poll()).json()).toMatchObject({access_token:"fixture"});
+  expect(await (await poll()).json()).toMatchObject({error:"expired_token"});
+  const deviceAuth = {...props[1],oauthClientId:clientId,oauthGrantId:"device-fixture-grant"};
+  expect(await inspectD1OAuthGrant(db,deviceAuth,"device-fixture-grant")).toEqual(["triggers:read"]);
 });
 
 it("verifies and delivers D1 webhooks with ACK recovery, cooldown and exact replay", async () => {

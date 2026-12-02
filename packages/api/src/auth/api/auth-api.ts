@@ -421,6 +421,8 @@ async function executeD1Auth(db: D1Database, action: AuthAction, request: Reques
       response.headers.append("Set-Cookie", sessionCookie(env, "", 0));
       return response;
     }
+    case "device-preview":
+    case "device-decision":
     case "consent-preview":
     case "consent-decision":
     case "totp-google":
@@ -443,6 +445,16 @@ async function executeD1Auth(db: D1Database, action: AuthAction, request: Reques
         team: { id: row.tenant_id, name: null, role: "owner" }, capabilities: ["triggers:read", "triggers:write", "team:read", "team:write"],
         hasPassword: !!row.password_hash, googleManagedRecovery: !!row.google_managed, expiresAt: new Date(session.exp * 1000).toISOString(),
       }));
+      if (action === "device-preview" || action === "device-decision") {
+        if (!env.OAUTH_PROVIDER) return unavailable();
+        const preview = await inspectDevice(env,String(input.userCode));
+        if (!preview) return failure(400,"This device request is invalid, expired, or already completed.");
+        const signature = await deviceConsentSignature(env,session,preview);
+        if (action === "device-preview") return authJson({...preview,signature});
+        if (!safeEqual(String(input.signature),signature)) return failure(403,"Invalid device consent.");
+        const result = await decideDevice(env,env.OAUTH_PROVIDER,session,preview.userCode,input.decision as "allow" | "deny");
+        return result ? authJson(result) : failure(400,"This device request has expired or already completed.");
+      }
       if (action === "consent-preview" || action === "consent-decision") {
         try {
           const value = action === "consent-preview" ? await consentPreview(env,session,consentPreviewInput.parse(input),request)

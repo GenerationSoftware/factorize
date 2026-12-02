@@ -48,7 +48,6 @@ const defaultHandler: ExportedHandler<Env> = {
     const url = new URL(request.url);
     if (url.pathname !== "/authorize" && url.pathname !== "/device") return app.fetch(request, { ...env, OAUTH_PROVIDER: env.OAUTH_PROVIDER ?? getOAuthApi(providerOptions(env), env) }, ctx);
     try {
-      if (env.DB && url.pathname==="/device") return new Response("Device authorization is temporarily unavailable.",{status:503});
       if (request.method === "POST" && (request.headers.get("Origin") !== appConfig(env).origin || request.headers.get("Sec-Fetch-Site") === "cross-site")) return new Response("Invalid request origin", { status: 403 });
       const session = await currentOwner(request, env);
       if (request.method === "GET" || request.method === "HEAD") {
@@ -115,8 +114,7 @@ export async function proxyOAuthResponse(request: Request, env: Env, apiEnv: Ret
 
 export async function dispatchOAuth(request: Request, env: Env, ctx: ExecutionContext, oauth: ReturnType<typeof provider>) {
   const url = new URL(request.url);
-  if (env.DB && url.pathname==="/oauth/device_authorization") return Response.json({error:"temporarily_unavailable"},{status:503});
-  if (url.pathname === "/oauth/device_authorization") return deviceAuthorization(request, env, getOAuthApi(providerOptions(env), env), oauthScopes);
+  if (url.pathname === "/oauth/device_authorization") return deviceAuthorization(request, env, getOAuthApi(providerOptions(env), env), env.DB ? d1OAuthScopes : oauthScopes);
   if (url.pathname === "/oauth/register") return deviceClientRegistration(request, env, oauth, ctx);
   if (url.pathname === "/oauth/token" && request.method === "POST") {
     const exchange = async (credentialRequest: Request, credentialEnv: Env, execution: ExecutionContext) => {
@@ -130,7 +128,6 @@ export async function dispatchOAuth(request: Request, env: Env, ctx: ExecutionCo
         form?.get("grant_type") === "refresh_token", typeof redirect === "string" ? redirect : null);
     };
     const form = await request.clone().formData().catch(() => null);
-    if (env.DB && form?.get("grant_type")===DEVICE_GRANT) return Response.json({error:"temporarily_unavailable"},{status:503});
     if (form?.get("grant_type") === DEVICE_GRANT) return deviceToken(request, env, { fetch: exchange }, ctx);
     const response = await exchange(request, env, ctx);
     if (response.ok && form?.get("grant_type") === "authorization_code") ctx.waitUntil(wakeMcpDeliveries(env).catch(() => {}));
