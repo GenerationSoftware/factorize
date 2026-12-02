@@ -43,21 +43,43 @@ jobs:
           script: |
             const fs = require('node:fs');
             const { execFileSync } = require('node:child_process');
-            const { isTrustedAppRelease } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/trusted-app-release.mjs`);
-            const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, { ...context.repo, per_page: 100 });
-            for (const artifact of artifacts) {
-              if (artifact.name !== 'factorize-app-assets' || artifact.expired || !artifact.workflow_run) continue;
-              try {
-                const { data: run } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: artifact.workflow_run.id });
-                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, per_page: 100 });
-                if (!isTrustedAppRelease(artifact, run, jobs, `${context.repo.owner}/${context.repo.repo}`)) continue;
-                const { data } = await github.rest.actions.downloadArtifact({ ...context.repo, artifact_id: artifact.id, archive_format: 'zip' });
+            const { isAppReleaseCandidate, isTrustedAppRelease } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/trusted-app-release.mjs`);
+            const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, {
+              ...context.repo, name: 'factorize-app-assets', per_page: 100,
+            });
+            const now = Date.now();
+            const candidates = artifacts.filter(artifact => isAppReleaseCandidate(artifact, now));
+            const repository = `${context.repo.owner}/${context.repo.repo}`;
+            const warn = (artifact, error) => core.warning(`Skipping unavailable production asset artifact ${artifact.id}: ${error.message}`);
+            core.info(`Checking ${candidates.length} candidate production asset archives`);
+            for (let index = 0; index < candidates.length; index += 8) {
+              const group = candidates.slice(index, index + 8);
+              const archives = await Promise.all(group.map(async artifact => {
+                try {
+                  const runId = artifact.workflow_run.id;
+                  const [{ data: run }, jobs] = await Promise.all([
+                    github.rest.actions.getWorkflowRun({ ...context.repo, run_id: runId }),
+                    github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: runId, per_page: 100 }),
+                  ]);
+                  if (!isTrustedAppRelease(artifact, run, jobs, repository, now)) return;
+                  const { data } = await github.rest.actions.downloadArtifact({ ...context.repo, artifact_id: artifact.id, archive_format: 'zip' });
+                  return Buffer.from(data);
+                } catch (error) {
+                  warn(artifact, error);
+                }
+              }));
+              for (const [offset, data] of archives.entries()) {
+                if (!data) continue;
+                const artifact = group[offset];
                 const archive = `${process.env.RUNNER_TEMP}/factorize-assets-${artifact.id}.zip`;
-                fs.writeFileSync(archive, Buffer.from(data));
-                execFileSync('python3', ['scripts/retain-app-assets.py', archive, 'packages/app/dist'], { stdio: 'inherit' });
-                fs.unlinkSync(archive);
-              } catch (error) {
-                core.warning(`Skipping unavailable production asset artifact ${artifact.id}: ${error.message}`);
+                try {
+                  fs.writeFileSync(archive, data);
+                  execFileSync('python3', ['scripts/retain-app-assets.py', archive, 'packages/app/dist'], { stdio: 'inherit' });
+                } catch (error) {
+                  warn(artifact, error);
+                } finally {
+                  fs.rmSync(archive, { force: true });
+                }
               }
             }
       - name: Apply D1 database migrations
