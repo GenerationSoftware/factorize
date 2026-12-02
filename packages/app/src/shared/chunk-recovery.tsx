@@ -1,6 +1,6 @@
 import { Button } from "./ui";
 import { useEffect, useState } from "react";
-/** Never reload automatically: a newly deployed chunk must not erase a form draft. */
+/** Offer manual recovery when a chunk fails and the app cannot confirm a new build. */
 export function ChunkRecovery() {
   const [failed, setFailed] = useState(false);
   useEffect(() => {

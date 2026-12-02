@@ -17,6 +17,26 @@ export default defineConfig({
         response.setHeader("Content-Type", "application/javascript"); response.end(themeSource);
       });
     },
+  }, {
+    name: "factorize-build-version",
+    generateBundle: {
+      order: "post",
+      handler(_options, bundle) {
+        const index = bundle["index.html"];
+        if (index?.type !== "asset" || typeof index.source !== "string") return;
+
+        // Include the complete build so CSS, lazy routes, and shell-only changes
+        // all produce a new version.
+        const hash = createHash("sha256");
+        for (const filename of Object.keys(bundle).sort()) {
+          const file = bundle[filename];
+          const content = file.type === "asset" ? file.source : file.code;
+          hash.update(`${filename}:${Buffer.byteLength(content)}:`).update(content);
+        }
+        const version = hash.digest("hex");
+        index.source = index.source.replace("</head>", `  <meta name="factorize-build" content="${version}">\n  </head>`);
+      },
+    },
   }],
   // No server environment variables are exposed to browser bundles.
   envPrefix: [],

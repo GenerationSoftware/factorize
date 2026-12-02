@@ -40,13 +40,16 @@ appropriate. The root suite remains the complete handoff gate.
 
 Deploy the Worker and its additive API contract before deploying static
 frontend assets. Keep the Worker identity, bindings, scheduler Durable Object,
-OAuth data, and migration history stable. The deploy process retains recent
-hashed assets so already-open frontend tabs continue to load their chunks.
+OAuth data, and migration history stable. Each release ships its own frontend
+build. Open tabs check the app shell on focus and every minute while visible,
+then reload the current URL when the build changes. Tabs opened before build
+detection was added may need one manual refresh.
 
 The production workflow applies pending migrations to `factorize-production` before deploying the Worker.
 
 Before static cutover, confirm the API contract marker and run the public
 routing checks. After deployment, verify static deep links, immutable assets,
 API ownership, MCP/OAuth routes, and security/cache headers. For rollback,
-redeploy a compatible Worker/frontend release while retaining current hashed
-assets; do not revert applied database migrations or delete production data.
+select a compatible Cloudflare Worker version with its bundled frontend assets.
+Verify public routing and the AWS issuer after rollback. Keep applied database
+migrations and production data intact.

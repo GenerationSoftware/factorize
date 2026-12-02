@@ -1,4 +1,5 @@
 import { Button, Card, Page } from "./shared/ui";
+import { watchAppVersion } from "./shared/app-version";
 import { ChunkRecovery } from "./shared/chunk-recovery";
 import { protocolRoutes } from "./features/auth/protocol-routes";
 import { settingsRoutes } from "./features/settings/routes";
@@ -41,6 +42,8 @@ const router = createRouter({
 declare module "@tanstack/react-router" {
   interface Register { router: typeof router }
 }
+
+watchAppVersion();
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
