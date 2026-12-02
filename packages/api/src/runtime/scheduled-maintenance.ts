@@ -15,6 +15,15 @@ import { pruneAccessControl, pruneBrowserSessions } from "../access-control/stor
 import { pruneVmGrants } from "../vm-grants/storage/maintenance";
 
 export async function runScheduledMaintenance(env: Env) {
+    if (env.DB) {
+      const now = Date.now();
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM revoked_browser_sessions WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM auth_verification_tokens WHERE expires_at<=?1").bind(now),
+        env.DB.prepare("DELETE FROM auth_password_reset_tokens WHERE expires_at<=?1").bind(now),
+      ]);
+      return;
+    }
     // Ensure the alarm sweep starts even if a producer's immediate wake was missed.
     await wakeMcpDeliveries(env).catch(() => {});
     const db = databaseFor(env);

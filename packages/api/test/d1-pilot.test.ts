@@ -1,0 +1,193 @@
+import { fileURLToPath } from "node:url";
+import { readD1Migrations } from "@cloudflare/vitest-pool-workers/config";
+import { Miniflare } from "miniflare";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { dispatchRest } from "../src/transport/rest/dispatch";
+import type { Env } from "../src/types";
+import { consumeD1VerificationToken } from "../src/auth/storage/d1-email-verification";
+import { recordD1MatchedEvent } from "../src/events/storage/d1-event-match";
+import { canDispatchD1Delivery, claimD1Delivery, finishD1Delivery } from "../src/subscriptions/storage/d1-delivery-leases";
+
+let runtime: Miniflare;
+let db: D1Database;
+
+beforeEach(async () => {
+  runtime = new Miniflare({
+    workers: [{ config: {
+      name: "d1-pilot",
+      compatibilityDate: "2026-09-10",
+      env: { DB: { type: "d1", id: "factorize-d1-pilot" } },
+      manifest: {
+        mainModule: "pilot.js",
+        modules: { "pilot.js": { type: "esm", contents: "export default {};" } },
+      },
+    } }],
+  });
+  db = await runtime.getD1Database("DB") as unknown as D1Database;
+  const migrations = await readD1Migrations(fileURLToPath(new URL("../d1-migrations", import.meta.url)));
+  for (const migration of migrations) await db.batch(migration.queries.map(query => db.prepare(query)));
+});
+
+afterEach(async () => {
+  await runtime?.dispose();
+});
+
+const input = {
+  tenantId: "team", triggerId: "trigger", triggerRevision: 1,
+  sourceIdentity: "test", deduplicationKey: "event", evidence: { hello: "world" },
+};
+
+async function seedEvent() {
+  await db.batch([
+    db.prepare("INSERT INTO tenants VALUES ('team')"),
+    db.prepare("INSERT INTO event_definitions VALUES ('team','definition','test',1)"),
+    db.prepare(`INSERT INTO event_definition_revisions VALUES ('team','definition',1,'{"type":"object"}')`),
+    db.prepare("INSERT INTO triggers VALUES ('team','trigger','definition',1,1)"),
+    db.prepare(`INSERT INTO oauth_installations VALUES
+      ('team','user','installation','client','grant',0,'["triggers:read"]','["triggers:read"]',NULL),
+      ('team','user','revoked','client','old',0,'["triggers:read"]','["triggers:read"]',1)`),
+    db.prepare(`INSERT INTO mcp_event_subscriptions VALUES
+      ('team','subscription','user','installation','client','definition','generation','active',?1,NULL),
+      ('team','revoked','user','revoked','client','definition','generation','active',?1,NULL)`).bind(Date.now() + 300_000),
+  ]);
+}
+
+describe("D1 event and delivery pilot", () => {
+  it("commits one match, occurrence and eligible delivery for concurrent copies", async () => {
+    await seedEvent();
+    const results = await Promise.all([recordD1MatchedEvent(db, input), recordD1MatchedEvent(db, input)]);
+    expect(results.filter(result => !result.duplicate)).toHaveLength(1);
+    expect(results[0].matchId).toBe(results[1].matchId);
+    expect(results[0].occurrence).toEqual(results[1].occurrence);
+    const { results: deliveries } = await db.prepare("SELECT subscription_id FROM mcp_event_deliveries").all();
+    expect(deliveries).toEqual([{ subscription_id: "subscription" }]);
+  });
+
+  it("removes triggers and their delivery state when deleting a tenant", async () => {
+    await seedEvent();
+    await recordD1MatchedEvent(db, input);
+    await db.prepare("DELETE FROM tenants WHERE id='team'").run();
+    for (const table of ["triggers", "event_definitions", "trigger_matches", "mcp_event_deliveries"]) {
+      expect(await db.prepare(`SELECT count(*) AS n FROM ${table}`).first("n")).toBe(0);
+    }
+  });
+
+  it("rolls back the occurrence and outbox if the match write fails", async () => {
+    await seedEvent();
+    await db.prepare(`CREATE TRIGGER fail_match BEFORE INSERT ON trigger_matches
+      BEGIN SELECT RAISE(ABORT, 'test match failure'); END`).run();
+    await expect(recordD1MatchedEvent(db, input)).rejects.toThrow("test match failure");
+    expect(await db.prepare("SELECT count(*) AS n FROM event_occurrences").first("n")).toBe(0);
+    expect(await db.prepare("SELECT count(*) AS n FROM mcp_event_deliveries").first("n")).toBe(0);
+  });
+
+  it("reclaims an interrupted delivery with the same occurrence and fences the original attempt", async () => {
+    await seedEvent();
+    const { occurrence } = await recordD1MatchedEvent(db, input);
+    const now = Date.now();
+    const claims = await Promise.all([claimD1Delivery(db, now), claimD1Delivery(db, now)]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    const first = claims.find(claim => claim)!;
+    expect(await canDispatchD1Delivery(db, first, now)).toBe(true);
+
+    const retryAt = now + 60_000;
+    const retry = (await claimD1Delivery(db, retryAt))!;
+    expect(retry.occurrence_id).toBe(occurrence?.id);
+    expect(retry.claim_id).not.toBe(first.claim_id);
+    expect(retry.attempts).toBe(2);
+    const accepted = { status: "accepted", reason: "accepted", nextAttemptAt: retryAt } as const;
+    expect(await finishD1Delivery(db, first, accepted, retryAt)).toBe(false);
+    expect(await finishD1Delivery(db, retry, accepted, retryAt)).toBe(true);
+    expect(await claimD1Delivery(db, retryAt)).toBeNull();
+  });
+
+  it("blocks dispatch when the installation is revoked after the claim", async () => {
+    await seedEvent();
+    await recordD1MatchedEvent(db, input);
+    const claim = (await claimD1Delivery(db))!;
+    await db.prepare("UPDATE oauth_installations SET revoked_at=1 WHERE id='installation'").run();
+    expect(await canDispatchD1Delivery(db, claim)).toBe(false);
+  });
+});
+
+describe("D1 email verification pilot", () => {
+  it("consumes a token once and rolls back consumption when verification fails", async () => {
+    await db.batch([
+      db.prepare("INSERT INTO auth_users(id,email) VALUES ('user','user@example.com')"),
+      db.prepare("INSERT INTO auth_verification_tokens VALUES ('digest','user',1000,NULL)"),
+      db.prepare(`CREATE TRIGGER fail_verification BEFORE UPDATE ON auth_users
+        BEGIN SELECT RAISE(ABORT, 'test verification failure'); END`),
+    ]);
+    expect(await consumeD1VerificationToken(db, "digest", 1000)).toBeNull();
+    await expect(consumeD1VerificationToken(db, "digest", 1)).rejects.toThrow("test verification failure");
+    expect(await db.prepare("SELECT used_at FROM auth_verification_tokens").first("used_at")).toBeNull();
+
+    await db.prepare("DROP TRIGGER fail_verification").run();
+    const results = await Promise.all([
+      consumeD1VerificationToken(db, "digest", 2),
+      consumeD1VerificationToken(db, "digest", 2),
+    ]);
+    expect(results.filter(Boolean)).toEqual([{ user_id: "user" }]);
+    expect(await db.prepare("SELECT email_verified FROM auth_users").first("email_verified")).toBe(1);
+  });
+});
+
+it("creates, verifies, signs in, resets and signs out a D1 account through REST", async () => {
+  const origin = "https://factorize.test";
+  const env = {
+    DB: db, APP_ORIGIN: origin, SESSION_SIGNING_SECRET: "test-session-secret",
+    POSTMARK_SERVER_TOKEN: "test-postmark-token", POSTMARK_FROM_EMAIL: "auth@example.test",
+    POSTMARK_MESSAGE_STREAM: "outbound",
+  } as Env;
+  const sent: URL[] = [];
+  const fetch = globalThis.fetch;
+  const mail = vi.spyOn(globalThis, "fetch").mockImplementation(async (...args) => {
+    if (args[0] !== "https://api.postmarkapp.com/email") return fetch(...args);
+    const body = JSON.parse(String(args[1]?.body));
+    sent.push(new URL(body.TextBody.match(/https:\/\/[^\s]+/)[0]));
+    return Response.json({ ErrorCode: 0 });
+  });
+  const call = (path: string, body?: object, cookie?: string) => {
+    const url = new URL(path, origin);
+    const request = body === undefined
+      ? new Request(url, { headers: cookie ? { Cookie: cookie } : {} })
+      : new Request(url, { method: "POST", headers: {
+        Origin: origin, "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}),
+      }, body: JSON.stringify(body) });
+    return dispatchRest(request, url, env, null, () => {
+      throw new Error("Account operations use the public authentication dispatcher");
+    });
+  };
+  try {
+    const details = { email: "user@example.test", username: "test-user", password: "first-password" };
+    expect((await call("/api/v1/auth/signup", details)).status).toBe(202);
+    expect((await call("/api/v1/auth/signup", details)).status).toBe(202);
+    expect((await call("/api/v1/auth/signup", { ...details, email: "other@example.test" })).status).toBe(409);
+    expect(await db.prepare("SELECT count(*) AS n FROM tenants").first("n")).toBe(1);
+    expect(sent).toHaveLength(1);
+    expect((await call("/api/v1/auth/login", { email: details.email, password: details.password })).status).toBe(403);
+
+    const verify = { token: sent[0].searchParams.get("token") };
+    const verified = await call("/api/v1/auth/email-verification/complete", verify);
+    expect(verified.status).toBe(200);
+    const firstCookie = verified.headers.get("set-cookie")!.split(";")[0];
+    expect((await call("/api/v1/auth/email-verification/complete", verify)).status).toBe(400);
+    expect(await (await call("/api/v1/session", undefined, firstCookie)).json()).toMatchObject({
+      authenticated: true, user: { email: details.email },
+    });
+
+    expect((await call("/api/v1/auth/password-reset/request", { email: details.email })).status).toBe(200);
+    const reset = { token: sent[1].searchParams.get("token"), password: "second-password" };
+    const attempts = await Promise.all([call("/api/v1/auth/password-reset/complete", reset), call("/api/v1/auth/password-reset/complete", reset)]);
+    expect(attempts.map(response => response.status).sort()).toEqual([200, 400]);
+    expect(await (await call("/api/v1/session", undefined, firstCookie)).json()).toEqual({ authenticated: false });
+
+    const loggedIn = await call("/api/v1/auth/login", { email: details.username, password: reset.password });
+    expect(loggedIn.status).toBe(200);
+    const cookie = loggedIn.headers.get("set-cookie")!.split(";")[0];
+    expect((await call("/api/v1/auth/logout", {}, cookie)).status).toBe(200);
+    expect(await (await call("/api/v1/session", undefined, cookie)).json()).toEqual({ authenticated: false });
+  } finally {
+    mail.mockRestore();
+  }
+});

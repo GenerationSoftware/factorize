@@ -18,6 +18,10 @@ async function browserCredential(request: Request, env: Env) {
 export async function readBrowserSession(request: Request, env: Env): Promise<Session | null> {
   const credential = await browserCredential(request, env);
   if (!credential) return null;
+  if (env.DB) {
+    const revoked = await env.DB.prepare("SELECT 1 FROM revoked_browser_sessions WHERE digest=?1").bind(credential.digest).first();
+    return revoked ? null : credential.session;
+  }
   const revoked = await databaseFor(env).pool.query(
     "SELECT 1 FROM app.revoked_browser_sessions WHERE digest=$1", [credential.digest],
   );
@@ -27,6 +31,11 @@ export async function readBrowserSession(request: Request, env: Env): Promise<Se
 export async function revokeBrowserSession(request: Request, env: Env): Promise<void> {
   const credential = await browserCredential(request, env);
   if (!credential) return;
+  if (env.DB) {
+    await env.DB.prepare("INSERT INTO revoked_browser_sessions(digest,expires_at) VALUES (?1,?2) ON CONFLICT(digest) DO NOTHING")
+      .bind(credential.digest, credential.session.exp * 1000).run();
+    return;
+  }
   await databaseFor(env).pool.query(
     "INSERT INTO app.revoked_browser_sessions(digest,expires_at) VALUES ($1,$2) ON CONFLICT (digest) DO NOTHING",
     [credential.digest, new Date(credential.session.exp * 1000)],

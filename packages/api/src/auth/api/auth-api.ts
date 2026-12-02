@@ -7,6 +7,7 @@ import { connectionFor, originalBrowser, startConnection, connectionDestination 
 import { inspectDevice, decideDevice, deviceConsentSignature, safeEqual } from "../transport/device-oauth";
 import { ConsentPreviewError, consentPreview, consentDecision, consentPreviewInput, consentDecisionInput } from "../application/consent-api";
 import { serialize } from "hono/utils/cookie";
+import { D1NativeAccounts } from "../storage/d1-native-accounts";
 import { AuthRepository } from "../storage/auth-repository";
 import { IdentityRepository } from "../storage/identity-repository";
 import { databaseFor } from "../../postgres/database";
@@ -59,6 +60,7 @@ export async function executeAuth(action: AuthAction, request: Request, env: Env
   // These operations use browser cookies only. Ignore neither a bad bearer nor a
   // good bearer and silently fall back to a potentially unrelated browser identity.
   if (request.headers.has("Authorization")) return failure(403, "An interactive browser session is required.");
+  if (env.DB) return executeD1Auth(env.DB, action, request, env, input);
   if (action === "totp-challenge") {
     const result = await finishTotpLogin(request, env, authInputs.totpCode.parse(input).code);
     if ("status" in result) return failure(result.status, result.message);
@@ -292,6 +294,78 @@ export async function executeAuth(action: AuthAction, request: Request, env: Env
   // Keep legacy form status compatibility until those screens are cut over.
   if (action === "signup" && (result.status === 201 || result.status === 409 && (!("error" in result.body) || result.body.error !== "That username is already taken."))) return authJson({ ok: true }, 202);
   return result.status < 300 ? authJson({ ok: true }) : failure(result.status, "error" in result.body ? result.body.error ?? "Request failed." : "Request failed.");
+}
+
+async function executeD1Auth(db: D1Database, action: AuthAction, request: Request, env: Env, input: Record<string, unknown>) {
+  const repo = new D1NativeAccounts(db, env);
+  const unavailable = () => authJson({ error: { code: "unavailable", message: "This authentication method is temporarily unavailable." } }, 503);
+  if (input.connection) return unavailable();
+
+  switch (action) {
+    case "google-available": return authJson({ enabled: false });
+    case "signup": {
+      const { email, username, password } = authInputs.signup.parse(input);
+      const result = await repo.signup(email, username, password);
+      return result === "username_taken" ? failure(409, "That username is already taken.") : authJson({ ok: true }, 202);
+    }
+    case "verification-request":
+    case "reset-request": {
+      const { email } = authInputs.request.parse(input);
+      await repo.requestEmail(email, action === "verification-request" ? "verify" : "reset");
+      return authJson({ ok: true });
+    }
+    case "verification":
+    case "reset": {
+      const row = action === "verification" ? await repo.verify(authInputs.verify.parse(input).token)
+        : await repo.reset(authInputs.reset.parse(input).token, String(input.password));
+      return row ? issueSession(env, d1Identity(row), { ok: true, returnTo: "/settings/profile" })
+        : failure(400, "The link is invalid or expired.");
+    }
+    case "login": {
+      const { email, password, returnTo } = authInputs.login.parse(input);
+      const row = await repo.login(email, password);
+      if (!row) return failure(401, "Invalid username, email, or password.");
+      if (!row.email_verified) return failure(403, "Verify your email before signing in. You can resend the verification email below.");
+      return issueSession(env, d1Identity(row), { ok: true, returnTo: returnTo ? safeReturnTo(returnTo) : "/settings/profile" });
+    }
+    case "logout": {
+      await revokeBrowserSession(request, env);
+      const response = authJson({ ok: true });
+      response.headers.append("Set-Cookie", sessionCookie(env, "", 0));
+      return response;
+    }
+    case "session":
+    case "profile":
+    case "profile-update":
+    case "password": {
+      const session = await readBrowserSession(request, env);
+      const row = session && await repo.identity(session.userId);
+      if (!session || !row || row.tenant_id !== session.tenantId || row.session_version !== session.sessionVersion) {
+        return action === "session" ? authJson({ authenticated: false }) : failure(401, "Sign in to manage your account.");
+      }
+      if (action === "session") return authJson(sessionResponse.parse({
+        authenticated: true, user: { id: row.user_id, email: row.email },
+        team: { id: row.tenant_id, name: null, role: "owner" }, capabilities: [],
+        hasPassword: true, googleManagedRecovery: false, expiresAt: new Date(session.exp * 1000).toISOString(),
+      }));
+      if (action === "password") {
+        const { currentPassword, password } = authInputs.change.parse(input);
+        if (!await repo.changePassword(row, currentPassword, password)) return failure(401, "Current password is incorrect.");
+        const response = authJson({ ok: true });
+        response.headers.append("Set-Cookie", sessionCookie(env, "", 0));
+        return response;
+      }
+      if (action === "profile") return authJson({ email: row.email, username: row.username });
+      const username = String(input.username);
+      return await repo.updateUsername(row.user_id, username)
+        ? authJson({ email: row.email, username }) : failure(409, "That username is already taken.");
+    }
+    default: return unavailable();
+  }
+}
+
+function d1Identity(row: { user_id: string; tenant_id: string; email: string; session_version: number }): GoogleIdentity {
+  return { userId: row.user_id, tenantId: row.tenant_id, email: row.email, sessionVersion: row.session_version };
 }
 
 async function bindInteractiveConnection(env: Env, id: string, userId: string) {

@@ -35,6 +35,7 @@ export interface Env {
   POSTMARK_FROM_EMAIL?: string;
   POSTMARK_MESSAGE_STREAM?: string;
   PROXY_ARTIFACTS?: R2Bucket;
+  DB?: D1Database;
   HYPERDRIVE?: Hyperdrive;
   /** Test-only injection point; production uses HYPERDRIVE. */
   DATABASE?: import("../postgres/database").Database;

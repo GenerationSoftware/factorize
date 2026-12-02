@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import https from "node:https";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,6 +15,7 @@ import { cloneTestDatabase } from "./test-database.mjs";
 import { checkHosting } from "./hosting-runtime.mjs";
 import { checkOAuth } from "./oauth-runtime.mjs";
 
+const apiDirectory = new URL("../packages/api/", import.meta.url);
 const appOrigin = "https://factorize.test";
 const secret = randomBytes(32).toString("hex");
 let database, db, directory, worker, transportOrigin;
@@ -57,6 +58,13 @@ describe("local Cloudflare Worker", { concurrency: 2 }, () => {
     db = new pg.Client({ connectionString: database.url });
     await db.connect();
     directory = await mkdtemp(join(tmpdir(), "factorize-runtime-"));
+    const config = JSON.parse(await readFile(new URL("wrangler.jsonc", apiDirectory), "utf8"));
+    delete config.d1_databases;
+    config.main = fileURLToPath(new URL(config.main, apiDirectory));
+    config.assets.directory = fileURLToPath(new URL(config.assets.directory, apiDirectory));
+    config.hyperdrive = [{ binding: "HYPERDRIVE", id: randomUUID() }];
+    const configFile = join(directory, "wrangler.json");
+    await writeFile(configFile, JSON.stringify(config));
     const socket = createServer();
     socket.listen(0, "127.0.0.1");
     await once(socket, "listening");
@@ -64,11 +72,11 @@ describe("local Cloudflare Worker", { concurrency: 2 }, () => {
     await new Promise((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
     transportOrigin = `https://localhost:${port}`;
     worker = spawn(process.execPath, [
-      apiWranglerCli, "dev", "--local", "--local-protocol", "https", "--local-upstream", "factorize.test",
+      apiWranglerCli, "dev", "--config", configFile, "--local", "--local-protocol", "https", "--local-upstream", "factorize.test",
       "--port", String(port), "--persist-to", directory, "--var", `APP_ORIGIN:${appOrigin}`,
       "--var", `SESSION_SIGNING_SECRET:${secret}`, "--var", `CREDENTIAL_ENCRYPTION_KEY:${randomBytes(32).toString("base64")}`,
     ], {
-      cwd: fileURLToPath(new URL("../packages/api/", import.meta.url)),
+      cwd: fileURLToPath(apiDirectory),
       env: { ...process.env, CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE: database.url },
       stdio: ["ignore", "pipe", "pipe"],
     });
