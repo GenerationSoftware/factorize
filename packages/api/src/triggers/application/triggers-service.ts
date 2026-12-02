@@ -16,11 +16,10 @@ import { databaseFor } from "../../postgres/database";
 
 import { triggerResponse } from "../api/trigger-contracts";
 import { PostgresTriggerRepository, StaleTriggerEdit } from "../storage/trigger-repository";
-import { ConnectionRepository } from "../../credentials/storage/connection-repository";
 
 import { decrypt, encrypt } from "../../crypto";
 import { type Trigger, type TriggerSource } from "../domain/trigger-domain";
-import { GitHubRepository } from "../../credentials/storage/github-repository";
+import { githubInstallations } from "../../credentials/storage/d1-github-installations";
 
 import { OperationsRepository } from "../storage/operations-repository";
 import { installedEventAvailability } from "../domain/trigger-availability";
@@ -35,7 +34,6 @@ import { ServiceError, publicValue } from "../../service-contract";
 export class TriggersService {
   constructor(private env: Env, private auth: OAuthProps, private authorize: (scope: (typeof AGENT_SCOPES)[number]) => Promise<void>) {}
   private eventDefinitions() { return this.env.DB ? new D1EventDefinitions(this.env.DB, this.auth.tenantId) : new EventDefinitionRepository(databaseFor(this.env), this.auth.tenantId); }
-  private connections() { return new ConnectionRepository(databaseFor(this.env), this.auth.tenantId, signingConfig(this.env).credentialKey); }
   private triggers() {
     const key = signingConfig(this.env).credentialKey;
     const seal = (value: string) => encrypt(value, key), open = (value: string) => decrypt(value, key);
@@ -139,7 +137,7 @@ export class TriggersService {
     return { occurrenceId: result.occurrence?.id ?? null, duplicate: result.duplicate, ...(result.evaluationId ? {evaluationId:result.evaluationId} : {}) };
   }
 
-  async listTriggerEventAvailability() { await this.authorize("triggers:read"); if (this.env.DB) { const kinds = await providerConnections(this.env,this.auth.tenantId).kinds(); return installedEventAvailability(kinds.includes("linear"),kinds.includes("clickup"),[]); } const [kinds, installations] = await Promise.all([this.connections().kinds(), new GitHubRepository(databaseFor(this.env),this.auth.tenantId).installations()]), states=installations.map((x:any)=>x.state); return installedEventAvailability(kinds.includes("linear"),kinds.includes("clickup"),states); }
+  async listTriggerEventAvailability() { await this.authorize("triggers:read"); const [kinds, installations] = await Promise.all([providerConnections(this.env,this.auth.tenantId).kinds(), githubInstallations(this.env,this.auth.tenantId).installations()]), states=installations.map((x:any)=>x.state); return installedEventAvailability(kinds.includes("linear"),kinds.includes("clickup"),states); }
 
   async previewSchedule(input: unknown) {
     await this.authorize("triggers:read");

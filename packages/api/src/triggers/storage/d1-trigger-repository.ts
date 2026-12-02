@@ -10,8 +10,10 @@ type StoredTrigger = {
 };
 
 const validProviders = (parameter: string) => `NOT EXISTS(SELECT 1 FROM json_each(${parameter}) source
-  WHERE source.value->>'kind'='webhook' AND NOT EXISTS (
-    SELECT 1 FROM provider_connections c WHERE c.tenant_id=?1 AND c.kind=source.value->>'$.config.provider'))`;
+  WHERE source.value->>'kind'='webhook'
+    AND NOT EXISTS (SELECT 1 FROM provider_connections c WHERE c.tenant_id=?1 AND c.kind=source.value->>'$.config.provider')
+    AND NOT EXISTS (SELECT 1 FROM github_installations g WHERE g.tenant_id=?1 AND source.value->>'$.config.provider'='github'
+      AND g.installation_id=source.value->>'$.config.installationId'))`;
 
 export class D1TriggerRepository implements TriggerRepository {
   constructor(private db: D1Database, private tenantId: string,
@@ -31,17 +33,18 @@ export class D1TriggerRepository implements TriggerRepository {
   }
 
   private async serializeSources(sources: TriggerSource[]) {
-    if (sources.some(source => source.kind === "webhook" && !["linear","clickup"].includes(String(source.config.provider)))) {
+    if (sources.some(source => source.kind === "webhook" && !["linear","clickup","github"].includes(String(source.config.provider)))) {
       throw new ServiceError(503, "unavailable", "Webhook sources are temporarily unavailable.");
     }
     if (new Set(sources.map(source => source.slug)).size !== sources.length) {
       throw new ServiceError(400, "invalid_request", "Trigger source names must be unique.");
     }
     const now = new Date();
-    const providers = [...new Set(sources.filter(source=>source.kind==="webhook").map(source=>String(source.config.provider)))];
-    const { results } = await this.db.prepare("SELECT kind FROM provider_connections WHERE tenant_id=?1 AND kind IN (SELECT value FROM json_each(?2))")
-      .bind(this.tenantId,JSON.stringify(providers)).all<{kind:string}>();
-    if (results.length!==providers.length) throw new ServiceError(409,"conflict","Connect the webhook provider before saving.");
+    const webhookSources = sources.filter(source=>source.kind==="webhook");
+    if (webhookSources.length && !await this.db.prepare(`SELECT 1 WHERE ${validProviders("?2")}`)
+      .bind(this.tenantId,JSON.stringify(webhookSources)).first()) {
+      throw new ServiceError(409,"conflict","Connect the webhook provider before saving.");
+    }
     return JSON.stringify(await Promise.all(sources.map(async ({ template, ...source }) => {
       const nextRunAt = source.kind === "schedule" && source.enabled
         ? nextOccurrence(validateScheduleConfig(source.config), now).getTime() : undefined;

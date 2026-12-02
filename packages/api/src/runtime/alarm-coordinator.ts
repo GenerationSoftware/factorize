@@ -1,3 +1,4 @@
+import { nextD1GitHubDelay,processD1GitHubVerifications } from "../triggers/application/d1-webhook-service";
 import { d1DeliveryBatchSize,dispatchD1McpEvents } from "../subscriptions/application/d1-subscription-delivery";
 import { nextD1DeliveryDelay } from "../subscriptions/storage/d1-delivery-leases";
 import { nextD1ScheduleDelay, processD1Schedules } from "../triggers/application/d1-automation-scheduler";
@@ -40,10 +41,11 @@ export class AlarmCoordinator extends DurableObject<Env> {
       if (operation) return;
       let delay = 60_000;
       try {
+        const github = await processD1GitHubVerifications(this.env.DB,this.eventEnv());
         const schedules = await processD1Schedules(this.env.DB);
         const delivered = await dispatchD1McpEvents(this.env.DB,this.eventEnv());
-        delay = schedules || delivered===d1DeliveryBatchSize ? 100 :
-          Math.min(await nextD1ScheduleDelay(this.env.DB),await nextD1DeliveryDelay(this.env.DB));
+        delay = github || schedules || delivered===d1DeliveryBatchSize ? 100 :
+          Math.min(await nextD1ScheduleDelay(this.env.DB),await nextD1DeliveryDelay(this.env.DB),await nextD1GitHubDelay(this.env.DB));
       } finally {
         await this.schedule(delay);
       }

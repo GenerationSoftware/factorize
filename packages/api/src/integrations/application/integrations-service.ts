@@ -1,4 +1,4 @@
-import { D1LinearRemoval } from "./d1-linear-removal";
+import { D1ProviderRemoval } from "./d1-provider-removal";
 import { providerConnections } from "../../credentials/storage/d1-provider-connections";
 import { fetchWithoutRedirects } from "../../transport/http/fetch-without-redirects";
 import { HetznerConnectionRepository } from "../../credentials/storage/hetzner-connection-repository";
@@ -23,7 +23,7 @@ import { databaseFor } from "../../postgres/database";
 import { CredentialRepository, IntegrationIdempotencyConflictError, IntegrationValidationError, StaleIntegrationRevisionError } from "../../credentials/storage/credential-repository";
 import { XConnectionRepository } from "../../credentials/storage/x-connection-repository";
 import { createXPKCE, signXOAuthState, validateXOAuthScopes, type XOAuthScope } from "../providers/x-oauth";
-import { GitHubRepository } from "../../credentials/storage/github-repository";
+import { githubInstallations } from "../../credentials/storage/d1-github-installations";
 import { IntegrationService } from "./integration-service";
 import { ProviderCatalog } from "./provider-catalog";
 import { AGENT_SCOPES } from "../../access-control/domain/scopes";
@@ -101,7 +101,7 @@ export class IntegrationsService {
     catch (error) { if (error instanceof AgentApiError && error.status===404) return {deleted:false}; throw error; }
   }
 
-  async listGitHubInstallations() { await this.authorize("integrations:read"); return publicValue(z.array(githubInstallation), JSON.parse(JSON.stringify(await new GitHubRepository(databaseFor(this.env), this.auth.tenantId).installations()))); }
+  async listGitHubInstallations() { await this.authorize("integrations:read"); return publicValue(z.array(githubInstallation), JSON.parse(JSON.stringify(await githubInstallations(this.env,this.auth.tenantId).installations()))); }
 
   async listTailIntegrations() { await this.authorize("integrations:read"); return publicValue(z.array(tailIntegration), await new IntegrationService(databaseFor(this.env), this.auth.tenantId, signingConfig(this.env).credentialKey).tails()); }
 
@@ -150,14 +150,14 @@ export class IntegrationsService {
   async previewIntegrationRemoval(input: unknown) {
     await this.authorizeOwnerSession("integrations:write");
     const target = integrationRemovalTarget.parse(input);
-    if (this.env.DB) return new D1LinearRemoval(this.env.DB,this.auth,signingConfig(this.env).sessionSecret).preview(target);
+    if (this.env.DB) return new D1ProviderRemoval(this.env.DB,this.auth,signingConfig(this.env).sessionSecret).preview(target);
     return this.removal().preview(target);
   }
 
   async confirmIntegrationRemoval(input: unknown) {
     await this.authorizeOwnerSession("integrations:write");
     const {kind,id,...confirmation} = integrationRemovalConfirmation.parse(input);
-    if (this.env.DB) return new D1LinearRemoval(this.env.DB,this.auth,signingConfig(this.env).sessionSecret).confirm({kind,id},confirmation);
+    if (this.env.DB) return new D1ProviderRemoval(this.env.DB,this.auth,signingConfig(this.env).sessionSecret).confirm({kind,id},confirmation);
     const result = await this.removal().confirm({kind,id},confirmation);
     return {deleted:result.deleted};
   }
@@ -312,5 +312,7 @@ export class IntegrationsService {
 
   async githubIssueOptions(installationId: number, repositoryId: number) { await this.authorize("integrations:read"); return publicValue(providerOptions, await this.providers().githubIssueOptions(installationId, repositoryId)); }
 
-  async removeGitHubInstallation(id: number) { await this.authorize("integrations:write"); await this.removal().confirm({kind:"github",id:String(id)}); return { id, deleted: true }; }
+  async removeGitHubInstallation(id: number) { await this.authorize("integrations:write"); if (this.env.DB) await new D1ProviderRemoval(this.env.DB,this.auth,signingConfig(this.env).sessionSecret).confirm({kind:"github",id:String(id)});
+    else await this.removal().confirm({kind:"github",id:String(id)});
+    return { id, deleted: true }; }
 }

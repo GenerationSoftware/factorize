@@ -13,7 +13,7 @@ import type { ApiService } from "../../api-service";
 import { SKILLS_EXTENSION } from "../../skills/api/mcp-skills";
 
 const tools = [...clientTools, ...proxyTools, ...exeTools, ...vmTools, ...appTools, ...githubTools, ...definitionTools, ...processingTools, ...occurrenceTools, ...triggerTools, ...tailTools, ...hetznerTools, ...sshTools, ...awsTools];
-const d1Tools = [...definitionTools, ...occurrenceTools, ...processingTools, ...triggerTools];
+const d1Tools = [...githubTools, ...definitionTools, ...occurrenceTools, ...processingTools, ...triggerTools];
 const scopes = new Map(tools.map(tool => [tool.name, tool.scope]));
 if (scopes.size !== tools.length) throw new Error("Duplicate MCP tool declaration.");
 export const requiredMcpToolScope = (name: string) => scopes.get(name) ?? undefined;

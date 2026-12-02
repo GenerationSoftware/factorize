@@ -1,4 +1,6 @@
-import { createHmac } from "node:crypto";
+import { githubInstallations } from "../src/credentials/storage/d1-github-installations";
+import { processD1GitHubVerifications } from "../src/triggers/application/d1-webhook-service";
+import { createHmac,generateKeyPairSync } from "node:crypto";
 import { Hono } from "hono";
 import type { BrowserRouter } from "../src/runtime/browser-router";
 import { providerConnections } from "../src/credentials/storage/d1-provider-connections";
@@ -727,4 +729,77 @@ it("routes verified Linear and ClickUp webhooks through D1 tenant credentials an
   } finally {
     upstream.mockRestore();
   }
+});
+
+it("routes a GitHub installation, verifies mergeability, and preserves tenant-scoped removal", async () => {
+  const tenantId=crypto.randomUUID(), other=crypto.randomUUID(), userId=crypto.randomUUID(), installationId=98765;
+  const origin="https://factorize.test", secret="fixture-github-webhook-secret";
+  const pair = generateKeyPairSync("rsa",{modulusLength:2048});
+  const env = {
+    DB:db,APP_ORIGIN:origin,SESSION_SIGNING_SECRET:"fixture-session-secret",
+    GITHUB_WEBHOOK_SECRET:secret,GITHUB_APP_ID:"12345",GITHUB_APP_PRIVATE_KEY:pair.privateKey.export({format:"pem",type:"pkcs8"}),
+  } as Env;
+  await db.batch([
+    db.prepare("INSERT INTO tenants(id) VALUES (?),(?)").bind(tenantId,other),
+    db.prepare("INSERT INTO auth_users(id,email,email_verified) VALUES (?,'github@example.test',1)").bind(userId),
+    db.prepare("INSERT INTO native_accounts(user_id,tenant_id,username,password_hash) VALUES (?,?,'github-fixture','unused')").bind(userId,tenantId),
+  ]);
+  const repo=githubInstallations(env,tenantId), account={installationId,accountLogin:"team",accountType:"Organization",state:"active" as const};
+  const nonce=crypto.randomUUID();
+  await repo.saveSetupState(nonce,Math.floor(Date.now()/1000)+60);
+  const setups = await Promise.all([repo.consumeSetupState(nonce),repo.consumeSetupState(nonce)]);
+  expect(setups.sort()).toEqual([false,true]);
+  await repo.save(account);
+  await expect(githubInstallations(env,other).save(account)).rejects.toThrow("installation_conflict");
+  const owner = new ApiService(env,{tenantId,userId,sessionVersion:0,authMethod:"session",
+    scopes:["triggers:read","triggers:write","integrations:read","integrations:write"]});
+  expect(await owner.integrations.listGitHubInstallations()).toMatchObject([account]);
+  const auth: OAuthProps = {tenantId,userId,sessionVersion:0,authMethod:"session",scopes:["integrations:read"]};
+  for (const path of ["/api/v1/github-installations","/api/v1/providers/github/installations"]) {
+    const url = new URL(path,origin);
+    const response = await dispatchRest(new Request(url),url,env,auth,principal=>new ApiService(env,principal));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject([account]);
+  }
+  const {id:eventId} = await owner.events.createEvent({name:"github-event"});
+  const trigger = await owner.triggers.createTrigger({name:"merge-queue",eventId,sources:[{
+    kind:"webhook",enabled:true,config:{provider:"github",installationId,repositoryId:654321,event:"pull_request",action:"dequeued"},
+  }]});
+  const app:BrowserRouter = new Hono();
+  mountWebhookIngress(app);
+  const webhook = (body:object, event:string, id:string) => {
+    const raw=JSON.stringify(body);
+    return app.request(origin+"/webhooks/github",{method:"POST",body:raw,headers:{
+      "X-GitHub-Event":event,"X-GitHub-Delivery":id,"X-Hub-Signature-256":"sha256="+createHmac("sha256",secret).update(raw).digest("hex"),
+    }},env);
+  };
+  const body = {installation:{id:installationId},repository:{id:654321,owner:{login:"team"},name:"repo"},
+    action:"dequeued",pull_request:{number:71,state:"open",base:{ref:"main"}}};
+  expect((await webhook(body,"pull_request","candidate")).status).toBe(202);
+  expect(await db.prepare("SELECT count(*) AS n FROM github_pending_verifications").first("n")).toBe(1);
+  expect((await owner.events.listEventOccurrenceSummaries(eventId,10)).items).toEqual([]);
+  const fetch=globalThis.fetch;
+  const upstream=vi.spyOn(globalThis,"fetch").mockImplementation(async (...args)=>{
+    if (args[0]==="https://api.github.com/app/installations/98765/access_tokens") return Response.json({token:"fixture"});
+    if (args[0]==="https://api.github.com/repos/team/repo/pulls/71") return Response.json({state:"open",base:{ref:"main"},mergeable:false,mergeable_state:"dirty"});
+    return fetch(...args);
+  });
+  try {
+    await Promise.all([processD1GitHubVerifications(db,env),processD1GitHubVerifications(db,env)]);
+    expect((await owner.events.listEventOccurrenceSummaries(eventId,10)).items).toMatchObject([{source:"github"}]);
+    expect(await owner.triggers.getWebhookDelivery("github:candidate")).toMatchObject({
+      outcome:"accepted",timeline:[{outcome:"candidate"},{outcome:"accepted"}],
+    });
+  } finally {
+    upstream.mockRestore();
+  }
+  expect((await webhook({installation:{id:installationId},action:"suspend"},"installation","suspend")).status).toBe(202);
+  expect(await owner.integrations.listGitHubInstallations()).toMatchObject([{state:"suspended"}]);
+  const target={kind:"github",id:String(installationId)};
+  const preview=await owner.integrations.previewIntegrationRemoval(target);
+  expect(preview.sources).toMatchObject([{triggerId:trigger.id}]);
+  expect(await owner.integrations.confirmIntegrationRemoval({...target,fingerprint:preview.fingerprint,confirmImpact:true}))
+    .toEqual({deleted:true});
+  expect(await owner.integrations.listGitHubInstallations()).toEqual([]);
+  expect(await owner.triggers.getTrigger(trigger.id)).toMatchObject({sources:[{kind:"manual"}]});
 });

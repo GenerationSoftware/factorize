@@ -5,8 +5,7 @@ import { clickUpJson } from "../providers/clickup";
 import { githubCollection, githubHeaders, installationToken, normalizeRepository } from "../providers/github";
 import { isLinearAuthenticationError, LINEAR_OPTION_QUERIES, LINEAR_PROJECTS_QUERY, refreshLinearToken } from "../providers/linear";
 import { providerConnections } from "../../credentials/storage/d1-provider-connections";
-import { databaseFor } from "../../postgres/database";
-import { GitHubRepository } from "../../credentials/storage/github-repository";
+import { githubInstallations } from "../../credentials/storage/d1-github-installations";
 
 /** Provider discovery is application code; it has no dependency on a VM or Durable Object. */
 export class ProviderCatalog {
@@ -61,14 +60,14 @@ export class ProviderCatalog {
     return { statuses: (list.statuses ?? []).map((x: any) => ({ id: x.status, name: x.status })), users: (team.team?.members ?? []).map((x: any) => ({ id: String(x.user.id), name: x.user.username ?? x.user.email })), labels: (tags.tags ?? []).map((x: any) => ({ id: x.name, name: x.name })) };
   }
   async githubRepositories(installationId: number) {
-    const installation = await new GitHubRepository(databaseFor(this.env), this.tenantId).installation(installationId);
+    const installation = await githubInstallations(this.env,this.tenantId).installation(installationId);
     if (installation?.state !== "active") throw new Error("Installation is disconnected");
     const token = await installationToken(this.env, installationId), repositories: any[] = [];
     for (let page = 1; page <= 10; page++) { const response = await fetchWithoutRedirects(`https://api.github.com/installation/repositories?per_page=100&page=${page}`, { headers: githubHeaders(token) }), body = await response.json() as any; if (!response.ok) throw new Error(body.message ?? `GitHub repository request failed (${response.status})`); repositories.push(...(body.repositories ?? [])); if ((body.repositories ?? []).length < 100) break; }
     return repositories.map(normalizeRepository);
   }
   async githubIssueOptions(installationId: number, repositoryId: number) {
-    const installation = await new GitHubRepository(databaseFor(this.env), this.tenantId).installation(installationId);
+    const installation = await githubInstallations(this.env,this.tenantId).installation(installationId);
     if (installation?.state !== "active") throw new Error("GitHub installation is unavailable");
     const token = await installationToken(this.env, installationId), response = await fetchWithoutRedirects(`https://api.github.com/repositories/${repositoryId}`, { headers: githubHeaders(token) });
     if (!response.ok) throw new Error("GitHub repository is unavailable");

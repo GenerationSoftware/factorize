@@ -1,7 +1,7 @@
 import { D1WebhookService } from "../application/d1-webhook-service";
 import { equalHmac } from "../../crypto";
 import { databaseFor } from "../../postgres/database";
-import { GitHubRepository } from "../../credentials/storage/github-repository";
+import { githubInstallations, locateGitHubInstallation } from "../../credentials/storage/d1-github-installations";
 import { WebhookService } from "../application/webhook-service";
 import type { BrowserRouter } from "../../runtime/browser-router";
 
@@ -51,15 +51,17 @@ export function mountWebhookIngress(app: BrowserRouter) {
     let event: any; try { event = JSON.parse(raw); } catch { return c.text("Invalid JSON", 400); }
     const installationId = event.installation?.id;
     if (!Number.isSafeInteger(installationId)) return c.text("Missing installation ID", 400);
-    const registration = await GitHubRepository.locate(databaseFor(c.env), installationId);
+    const registration = await locateGitHubInstallation(c.env,installationId);
     if (!registration) { console.info(JSON.stringify({ event: "github_webhook_unrouted", installationId, delivery, eventName })); return c.body(null, 202); }
     if (eventName === "installation" && ["deleted", "suspend", "unsuspend"].includes(event.action)) {
       const state: "active" | "suspended" = event.action === "unsuspend" ? "active" : "suspended";
-      const repository = new GitHubRepository(databaseFor(c.env), registration.tenant_id);
+      const repository = githubInstallations(c.env,registration.tenant_id);
       if (event.action === "deleted") await repository.delete(installationId); else await repository.updateState(installationId, state);
       return c.body(null, 202);
     }
     if (registration.state !== "active") return c.body(null, 202);
-    await new WebhookService(databaseFor(c.env), c.env, registration.tenant_id).github(event, `github:${delivery}`, eventName); return c.body(null, 202);
+    if (c.env.DB) await new D1WebhookService(c.env.DB,c.env,registration.tenant_id).github(event,`github:${delivery}`,eventName);
+    else await new WebhookService(databaseFor(c.env),c.env,registration.tenant_id).github(event,`github:${delivery}`,eventName);
+    return c.body(null,202);
   });
 }
