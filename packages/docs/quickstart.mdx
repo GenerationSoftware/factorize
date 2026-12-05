@@ -39,24 +39,9 @@ permissions on Factorize's consent page and approve only the grant described
 below. Do not use a shared or production VM for the example.
 
 > Ask me which test VM to use. Give just that VM permission to read Factorize
-> Events. From inside the VM, list the team's Events to verify it works. Do not
+> integration metadata. From inside the VM, list connected GitHub installations to verify it works. Do not
 > grant any other permissions or create or delete a VM.
 
-An empty Event list from inside the VM counts as success. In Factorize, review
+An empty GitHub installation list from inside the VM counts as success. In Factorize, review
 the active grant, then ask the agent to revoke that exact grant and confirm it
 is gone. Revoking Factorize access does not stop the VM. [Agent recipe](/work/vm-access)
-
-## React to an event
-
-Approve permission to read and write test Events and Triggers. Start with a
-manual Trigger so you do not need a webhook provider or a scheduled job.
-
-> Create a test Event named hello.factorize with a manual Trigger. If this
-> client can subscribe to it, subscribe before firing. Fire it once with
-> message "hello" and show me the saved occurrence. Do not send a notification
-> or run another job.
-
-Success is a saved occurrence you can also find in **Events**. A client that
-cannot subscribe can still read the saved occurrence. When done, unsubscribe
-if applicable, then have the agent delete only the test Event. Deleting an Event
-also deletes its attached Triggers and stored occurrences. [Agent recipe](/work/triggers)

@@ -10,14 +10,14 @@ describe.skipIf(!url)("cookie protocol APIs against PostgreSQL", { timeout: 30_0
   it("checks real owner/session version before consent and rejects revoked sessions", async () => {
     const f = await loadingFixture(url!);
     try {
-      const parsed = { responseType: "code", clientId: "client", redirectUri: "https://external.test/callback", scope: ["team:read", "triggers:read", "integrations:read"], state: "state", codeChallenge: "challenge", codeChallengeMethod: "S256", resource: f.env.APP_ORIGIN + "/mcp", issuer: f.env.APP_ORIGIN };
-      await f.db.pool.query("INSERT INTO app.team_permission_defaults(tenant_id,permission,enabled) VALUES($1,'triggers:read',true)",[f.tenantId]);
+      const parsed = { responseType: "code", clientId: "client", redirectUri: "https://external.test/callback", scope: ["team:read","integrations:read"], state: "state", codeChallenge: "challenge", codeChallengeMethod: "S256", resource: f.env.APP_ORIGIN + "/mcp", issuer: f.env.APP_ORIGIN };
+      await f.db.pool.query("INSERT INTO app.team_permission_defaults(tenant_id,permission,enabled) VALUES($1,'team:read',true)",[f.tenantId]);
       const oauth = { listUserGrants: async () => ({ items: [] }), parseAuthRequest: async () => parsed, lookupClient: async () => ({ clientId: "client", clientName: "CLI", redirectUris: [parsed.redirectUri] }), completeAuthorization: vi.fn(async (_input: unknown) => ({ redirectTo: parsed.redirectUri + "?code=issued" })) };
       f.env.OAUTH_PROVIDER = oauth as any;
       const request = (path: string, body: unknown, cookie = f.cookie) => protectedApiFetch(new Request(f.env.APP_ORIGIN + path, { method: "POST", headers: { Cookie: cookie, Origin: f.env.APP_ORIGIN, "Content-Type": "application/json" }, body: JSON.stringify(body) }), f.env, null, {} as ExecutionContext);
-      const previewResponse = await request("/api/v1/oauth/consent/preview", { authorizationQuery: "client_id=client&scope=team%3Aread+triggers%3Aread+integrations%3Aread" }); expect(previewResponse.status).toBe(200); const preview = await previewResponse.json() as any;
-      expect(preview.selectedScopes).toEqual(["triggers:read"]); expect(preview.scopes).toEqual(parsed.scope);
-      const input = { request: preview.request, signature: preview.signature, scopes: ["team:read", "triggers:read", "integrations:read"], decision: "allow" };
+      const previewResponse = await request("/api/v1/oauth/consent/preview", { authorizationQuery: "client_id=client&scope=team%3Aread+team%3Aread+integrations%3Aread" }); expect(previewResponse.status).toBe(200); const preview = await previewResponse.json() as any;
+      expect(preview.selectedScopes).toEqual(["team:read"]); expect(preview.scopes).toEqual(parsed.scope);
+      const input = { request: preview.request, signature: preview.signature, scopes: ["team:read","integrations:read"], decision: "allow" };
       expect((await request("/api/v1/oauth/consent/decision", input)).status).toBe(200); expect(oauth.completeAuthorization).toHaveBeenCalledTimes(1);
       await f.db.pool.query("UPDATE app.members SET session_version=session_version+1 WHERE tenant_id=$1 AND user_id=$2", [f.tenantId, f.userId]);
       expect((await request("/api/v1/oauth/consent/decision", input)).status).toBe(401); expect(oauth.completeAuthorization).toHaveBeenCalledTimes(1);
@@ -28,8 +28,8 @@ describe.skipIf(!url)("cookie protocol APIs against PostgreSQL", { timeout: 30_0
     try {
       const oauth = { lookupClient: async () => ({ clientId: "client", clientName: "CLI", redirectUris: ["https://external.test/callback"], tokenEndpointAuthMethod: "none" }), completeAuthorization: vi.fn(async (_input: unknown) => ({ redirectTo: "https://external.test/callback?code=issued" })) };
       f.env.OAUTH_PROVIDER = oauth as any;
-      const form = new FormData(); form.set("client_id", "client"); form.set("scope", "team:read triggers:read integrations:read");
-      const issued = await (await deviceAuthorization(new Request(f.env.APP_ORIGIN + "/oauth/device_authorization", { method: "POST", body: form }), f.env, oauth as any, ["team:read", "triggers:read", "integrations:read"])).json() as any;
+      const form = new FormData(); form.set("client_id", "client"); form.set("scope", "team:read team:read integrations:read");
+      const issued = await (await deviceAuthorization(new Request(f.env.APP_ORIGIN + "/oauth/device_authorization", { method: "POST", body: form }), f.env, oauth as any, ["team:read","integrations:read"])).json() as any;
       const request = (path: string, body: unknown) => protectedApiFetch(new Request(f.env.APP_ORIGIN + path, { method: "POST", headers: { Cookie: f.cookie, Origin: f.env.APP_ORIGIN, "Content-Type": "application/json" }, body: JSON.stringify(body) }), f.env, null, {} as ExecutionContext);
       const preview = await (await request("/api/v1/oauth/device/preview", { userCode: issued.user_code })).json() as any; expect(preview.clientName).toBe("CLI"); expect(preview.device_code).toBeUndefined();
       const responses = await Promise.all([request("/api/v1/oauth/device/decision", { userCode: issued.user_code, signature: preview.signature, decision: "allow" }), request("/api/v1/oauth/device/decision", { userCode: issued.user_code, signature: preview.signature, decision: "allow" })]);

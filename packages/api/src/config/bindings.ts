@@ -18,7 +18,6 @@ export interface Env {
   LINEAR_CLIENT_ID: string;
   LINEAR_CLIENT_SECRET: string;
   LINEAR_OAUTH_SCOPES?: string;
-  LINEAR_WEBHOOK_SIGNING_SECRET: string;
   CLICKUP_CLIENT_ID?: string;
   CLICKUP_CLIENT_SECRET?: string;
   CREDENTIAL_ENCRYPTION_KEY: string;

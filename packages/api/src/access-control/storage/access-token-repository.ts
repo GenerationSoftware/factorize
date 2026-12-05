@@ -33,6 +33,14 @@ export class AccessTokenRepository {
     return Boolean(result.rowCount);
   }
 
+  async activeScopes(id: string, userId: string, sessionVersion: number) {
+    const { rows } = await this.database.pool.query<{ scopes: string[] }>(`SELECT t.scopes FROM app.access_tokens t
+      JOIN app.members m ON (m.tenant_id,m.user_id,m.session_version)=(t.tenant_id,t.user_id,t.session_version)
+      WHERE (t.tenant_id,t.id,t.user_id,t.session_version)=($1,$2,$3,$4)
+        AND t.revoked_at IS NULL AND t.expires_at>now() AND m.role='owner'`, [this.tenantId,id,userId,sessionVersion]);
+    return rows[0]?.scopes ?? null;
+  }
+
   async revoke(id: string): Promise<boolean> {
     const result = await this.database.pool.query("UPDATE app.access_tokens SET revoked_at=COALESCE(revoked_at,now()) WHERE tenant_id=$1 AND id=$2", [this.tenantId, id]);
     return Boolean(result.rowCount);

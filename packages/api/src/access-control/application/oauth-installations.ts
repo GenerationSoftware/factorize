@@ -7,11 +7,10 @@ import { applyConnectionScopes, type ConnectionScopePolicy } from "./oauth-conne
 import { initialIntegrationOverrides, lockOAuthPolicy } from "./oauth-reconnect";
 import type { Env } from "../../types";
 import type { Session } from "../../auth/application/session";
-import { lockMcpEventGrant } from "../../subscriptions/storage/mcp-event-outbox";
 
 export type OAuthInstallation = {
   tenant_id: string; user_id: string; id: string; client_id: string; redirect_uri: string; display_name: string | null;
-  selected_scopes: string[]; active_grant_id: string | null; active_scopes: string[]; legacy_implicit_scopes: string[]; active_session_version: number | null;
+  selected_scopes: string[]; active_grant_id: string | null; active_scopes: string[]; live_scopes: string[]; legacy_implicit_scopes: string[]; active_session_version: number | null;
   active_expires_at: Date | null; policy_revision: number; created_at: Date; revoked_at: Date | null;
 };
 type Owner = Pick<Session, "tenantId" | "userId" | "sessionVersion">;
@@ -26,7 +25,7 @@ export function installationScopes(row: OAuthInstallation, credentialScopes = ro
   const issued = new Set(row.active_scopes);
   const selected = new Set(row.selected_scopes);
   const usable = credentialScopes.includes("proxy:use") ? [...credentialScopes, ...row.legacy_implicit_scopes] : credentialScopes;
-  return [...new Set(usable.filter(scope => issued.has(scope) && selected.has(scope)))];
+  return [...new Set([...usable, ...row.live_scopes].filter(scope => issued.has(scope) && selected.has(scope)))];
 }
 
 export async function listLegacyOAuthGrants(env: Env, owner: Owner) {
@@ -86,11 +85,8 @@ async function snapshotLegacyGrant(sql: DatabaseClient, owner: Owner, grant: Gra
       implicit.push(scope);
     }
   }
-  const subscriptions = old ? null : (await sql.query<{session_version: number | null}>(`SELECT min(session_version) AS session_version
-    FROM app.mcp_event_subscriptions WHERE tenant_id=$1 AND user_id=$2 AND grant_id=$3 AND client_id=$4`,
-    [owner.tenantId,owner.userId,grantId,grant.clientId])).rows[0];
   return { displayName: old?.display_name ?? null, selectedScopes: [...new Set(approved)], activeScopes: [...new Set(credential)],
-    activeSessionVersion: old?.session_version ?? subscriptions?.session_version ?? owner.sessionVersion, legacyImplicitScopes: [...new Set(implicit)], policyRevision: old?.permissions_revision ?? 0 };
+    activeSessionVersion: old?.session_version ?? owner.sessionVersion, legacyImplicitScopes: [...new Set(implicit)], policyRevision: old?.permissions_revision ?? 0 };
 }
 export async function materializeLegacyOAuthInstallation(env: Env, sql: DatabaseClient, owner: Owner, grantId: string, clientId?: string, redirectUri?: string, observedGrant?: GrantSummary) {
   const existing = await getOAuthInstallation(sql, owner.tenantId, owner.userId, grantId);
@@ -117,7 +113,6 @@ export async function adoptLegacyCredential(env: Env, owner: Owner, grantId: str
   await db.transaction(async sql => {
     await lockIntegrationTopology(sql,owner.tenantId);
     await lockOAuthPolicy(sql, owner);
-    await lockMcpEventGrant(sql, owner.tenantId, grantId);
     await materializeLegacyOAuthInstallation(env, sql, owner, grantId, clientId);
   });
 }
@@ -132,7 +127,6 @@ export async function prepareOAuthIssuance(sql: DatabaseClient, input: {
     await sql.query("INSERT INTO app.oauth_installations(tenant_id,user_id,id,client_id,redirect_uri) VALUES($1,$2,$3,$4,$5)",
       [session.tenantId,session.userId,installationId,input.clientId,input.redirectUri]);
   }
-  await lockMcpEventGrant(sql, session.tenantId, installationId);
   const current = await getOAuthInstallation(sql, session.tenantId, session.userId, installationId);
   if (!current || current.revoked_at || current.client_id !== input.clientId || current.redirect_uri !== input.redirectUri || current.policy_revision !== (input.policyRevision ?? 0)) {
     throw new Error("OAuth connection changed before authorization");

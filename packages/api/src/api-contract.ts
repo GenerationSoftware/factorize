@@ -1,17 +1,10 @@
-import { z } from "zod";
-
-import { triggerInputSchema, fireTriggerInputSchema, triggerConditionsTestSchema } from "./triggers/api/trigger-schemas";
-
 import document from "./api-document.json";
 
 import { integrationRoutes } from "./integrations/api/rest";
 import { authRoutes } from "./auth/api/rest";
-import { triggerRoutes } from "./triggers/api/rest";
 import { accessRoutes } from "./access-control/api/rest";
 import { portableRoutes } from "./portable/api/rest";
 import { vmGrantRoutes } from "./vm-grants/api/rest";
-import { subscriptionRoutes } from "./subscriptions/api/rest";
-import { eventRoutes } from "./events/api/rest";
 import { proxyRoutes } from "./proxy/api/rest";
 import { appRoutes } from "./apps/api/rest";
 import { jsonSchema, type RouteContract } from "./transport/rest/route-contract";
@@ -22,11 +15,8 @@ export const API_ROUTES: RouteContract[] = [
   ...authRoutes,
   ...accessRoutes,
   ...appRoutes,
-  ...eventRoutes,
   ...integrationRoutes,
   ...proxyRoutes,
-  ...subscriptionRoutes,
-  ...triggerRoutes,
   ...vmGrantRoutes,
   ...portableRoutes,
 ];
@@ -98,26 +88,6 @@ export function generateOpenApi() {
       { description, content: errorContent },
     ]),
   );
-  const namedBodies: Record<string, z.ZodType> = {
-    TriggerInput: triggerInputSchema,
-    FireTriggerInput: fireTriggerInputSchema,
-    TriggerConditionsTest: triggerConditionsTestSchema,
-  };
-  const schemas = {
-    ...document.components.schemas,
-    ...Object.fromEntries(
-      Object.entries(namedBodies).map(([name, schema]) => [
-        name,
-        jsonSchema(schema),
-      ]),
-    ),
-  };
-  const bodySchema = (schema: z.ZodType) => {
-    const name = Object.keys(namedBodies).find(
-      (name) => namedBodies[name] === schema,
-    );
-    return name ? { $ref: `#/components/schemas/${name}` } : jsonSchema(schema);
-  };
   const paths: Record<string, Record<string, unknown>> = {};
   for (const route of API_ROUTES) {
     const parameters = [
@@ -176,7 +146,7 @@ export function generateOpenApi() {
             requestBody: {
               required: true,
               content: {
-                "application/json": { schema: bodySchema(route.body) },
+                "application/json": { schema: jsonSchema(route.body) },
               },
             },
           }
@@ -186,7 +156,7 @@ export function generateOpenApi() {
   }
   return {
     ...document,
-    components: { ...document.components, securitySchemes: { ...document.components.securitySchemes, attachmentProof: { type: "apiKey", in: "header", name: "X-Factorize-Attachment-Proof" }, cookieAuth: { type: "apiKey", in: "cookie", name: "factorize_session" } }, schemas, responses: errorResponses },
+    components: { ...document.components, securitySchemes: { ...document.components.securitySchemes, attachmentProof: { type: "apiKey", in: "header", name: "X-Factorize-Attachment-Proof" }, cookieAuth: { type: "apiKey", in: "cookie", name: "factorize_session" } }, responses: errorResponses },
     paths,
   };
 }

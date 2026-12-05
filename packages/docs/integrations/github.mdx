@@ -1,15 +1,9 @@
 ---
-title: GitHub Triggers
-description: Configure GitHub webhook inputs that publish Event occurrences.
+title: GitHub
+description: Connect a GitHub App installation for authorized API access.
 ---
 
-Connect a GitHub installation, then attach a GitHub source Trigger to an Event.
-Choose the installation, repository, webhook event, action, and optional
-conditions in the Trigger configuration. Factorize verifies webhook signatures
-and deduplicates provider delivery IDs before validating and storing the Event
-occurrence.
-
-Inspect safe delivery outcomes with `list_trigger_webhook_activity` and
-`list_webhook_deliveries`. Use [Event payload and condition guidance](/integrations/events)
-for payload validation and [troubleshooting](/troubleshooting/events) for
-rejected or missing deliveries.
+Install the Factorize GitHub App from **Integrations** and choose the repositories
+it can access. Owners grant access to the installation in client or API key
+permissions. Use `list_github_installations` to see connected installations and
+`get_api_reflection` to find the integration ID for proxy requests.

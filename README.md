@@ -5,7 +5,6 @@ and connect a supported MCP client to `https://app.factorize.sh/mcp`.
 
 - Use approved APIs from services you connect, without giving your agent raw credentials.
 - Give a supported workload, such as a VM, its own scoped access.
-- Publish durable Events from webhooks, schedules, or manual Triggers so subscribers can decide what to do.
 
 You control what gets connected, what access is approved, and when to revoke it.
 [Try your first task](https://docs.factorize.sh/quickstart) or browse

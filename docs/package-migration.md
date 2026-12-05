@@ -2,7 +2,7 @@
 
 ## Architecture
 
-- `packages/api` owns the `factorize` Worker, JSON API, MCP server, database migrations, schedules, and provider webhooks.
+- `packages/api` owns the `factorize` Worker, JSON API, MCP server, database migrations, durable proxy operations, and GitHub installation lifecycle webhooks.
 - `packages/app` is the static React frontend. It calls the same documented `/api/v1` operations as external clients.
 - `packages/api-client` is generated from `packages/docs/openapi.yaml` and has no application implementation dependencies.
 
@@ -18,11 +18,6 @@ registered in `packages/api/src/protected-api.ts`.
 3. Run `npm run generate` to refresh the OpenAPI document, API client, and embedded workflow Skills.
 4. Update the browser frontend to call the documented API client operation.
 5. Add or retain focused contract, tenant-boundary, browser, and database coverage for the changed behavior. Delete tests for retired features rather than keeping dead compatibility expectations.
-
-Events are versioned definitions with durable occurrences. Triggers belong to
-one Event and publish occurrences from configured input sources. MCP update
-notifications indicate that stored occurrence data is ready to read; they are
-not the persistence mechanism.
 
 ## Local development and validation
 
@@ -45,7 +40,10 @@ build. Open tabs check the app shell on focus and every minute while visible,
 then reload the current URL when the build changes. Tabs opened before build
 detection was added may need one manual refresh.
 
-The production workflow applies pending migrations to `factorize-production` before deploying the Worker.
+The production workflow applies pending migrations to `factorize-production`
+before deploying the Worker. Migration `0030_remove_events_and_triggers.sql`
+drops the retired pipeline's data. Workers that depend on those tables cannot
+be rolled back onto the migrated database.
 
 Before static cutover, confirm the API contract marker and run the public
 routing checks. After deployment, verify static deep links, immutable assets,

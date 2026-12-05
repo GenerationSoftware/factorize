@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type paths } from "factorize-api-client";
-import { Button, Input, Label, Page, PageHeader } from "../../shared/ui";
+import { Button, Input, Label } from "../../shared/ui";
 import { SettingsLayout } from "../settings/navigation";
 import { Dialog } from "../../shared/dialog";
 import { messageOf } from "../auth/session";
@@ -10,7 +10,7 @@ type AppRegistration = paths["/api/v1/apps"]["get"]["responses"][200]["content"]
 const registeredKey = ["apps", "registered"];
 const connectedKey = ["apps", "connected"];
 
-export function ConnectedAppsPage() {
+function InstalledApps() {
   const cache = useQueryClient();
   const connected = useQuery({
     queryKey: connectedKey, queryFn: async ({ signal }) => {
@@ -26,11 +26,11 @@ export function ConnectedAppsPage() {
     },
     onSuccess: () => cache.invalidateQueries({ queryKey: connectedKey }),
   });
-  return <Page><PageHeader title="Apps" description="Apps connected to this Team" />
-    {connected.isPending && <p role="status">Loading connected apps…</p>}
+  return <section aria-labelledby="installed-apps"><h2 id="installed-apps" className="mb-3">Installed apps</h2>
+    {connected.isPending && <p role="status">Loading installed apps…</p>}
     {connected.error && <p role="alert">{connected.error.message}</p>}
     {revoke.error && <p role="alert">{revoke.error.message}</p>}
-    {connected.data?.length === 0 && <p>No connected apps.</p>}
+    {connected.data?.length === 0 && <p>No installed apps.</p>}
     <ul className="divide-y divide-stone-200 dark:divide-slate-800">{connected.data?.map(app =>
       <li className="flex flex-wrap items-center justify-between gap-3 py-3" key={app.id}>
         <div><strong>{app.name}</strong><p className="text-sm">{app.scopes.join(", ")}</p></div>
@@ -39,7 +39,7 @@ export function ConnectedAppsPage() {
         }}>Revoke connection</Button>
       </li>
     )}</ul>
-  </Page>;
+  </section>;
 }
 
 function RegistrationEditor({ app, close }: { app: AppRegistration | null; close: () => void }) {
@@ -76,7 +76,7 @@ function RegistrationEditor({ app, close }: { app: AppRegistration | null; close
   </Dialog>;
 }
 
-export function RegisteredAppsPage() {
+function RegisteredApps() {
   const cache = useQueryClient();
   const [editing, setEditing] = useState<AppRegistration | null | undefined>();
   const [issued, setIssued] = useState<{ clientId: string; clientSecret: string } | null>(null);
@@ -95,7 +95,8 @@ export function RegisteredAppsPage() {
     },
     onSuccess: () => cache.invalidateQueries({ queryKey: registeredKey }),
   });
-  return <SettingsLayout title="Registered apps">
+  return <section aria-labelledby="registered-apps">
+    <h2 id="registered-apps" className="mb-3">Registered apps</h2>
     <Button variant="primary" onClick={() => setEditing(null)}>Register app</Button>
     {registered.isPending && <p role="status">Loading registered apps…</p>}
     {registered.error && <p role="alert">{registered.error.message}</p>}
@@ -119,5 +120,14 @@ export function RegisteredAppsPage() {
       <Label>Client secret<Input readOnly value={issued.clientSecret} /></Label>
       <Button onClick={() => setIssued(null)}>Done</Button>
     </Dialog>}
+  </section>;
+}
+
+export function AppsSettingsPage() {
+  return <SettingsLayout title="Apps">
+    <div className="grid gap-8">
+      <InstalledApps />
+      <RegisteredApps />
+    </div>
   </SettingsLayout>;
 }

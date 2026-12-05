@@ -4,7 +4,7 @@ const id = "30000000-0000-4000-8000-000000000011";
 const providerId = "30000000-0000-4000-8000-000000000012";
 const timestamp = "2026-01-01T00:00:00.000Z";
 const grant = {
-  id, providerId, provider: "fly.io", vm: "machine-1", app: "orders", scopes: ["triggers:read"],
+  id, providerId, provider: "fly.io", vm: "machine-1", app: "orders", scopes: ["team:read"],
   revision: 1, createdAt: timestamp, updatedAt: timestamp,
 };
 
@@ -21,7 +21,7 @@ test("a team member with read access can open workload details from the table", 
   const navigation = page.getByRole("navigation", { name: "Dashboard navigation" });
   await expect(navigation.getByRole("link", { name: "Workloads" })).toHaveAttribute("aria-current", "page");
   const links = await navigation.getByRole("link").allTextContents();
-  expect(links).toEqual(["Clients", "Workloads", "Apps", "Events", "Settings"]);
+  expect(links).toEqual(["Clients", "Workloads", "Settings"]);
   await expect(page).toHaveURL(origin + "/workloads");
   const table = page.getByRole("table", { name: "Workloads" });
   await expect(table.getByRole("columnheader", { name: "Provider" })).toBeVisible();
@@ -29,7 +29,7 @@ test("a team member with read access can open workload details from the table", 
   await table.getByRole("link", { name: "orders/machine-1" }).click();
   await expect(page).toHaveURL(origin + "/workloads/" + id);
   await expect(page.getByRole("heading", { name: "orders/machine-1" })).toBeVisible();
-  await expect(page.getByText("triggers:read")).toBeVisible();
+  await expect(page.getByText("team:read")).toBeVisible();
   await expect(page.getByRole("button", { name: "Edit permissions" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Revoke permissions" })).toHaveCount(0);
 });
@@ -42,7 +42,7 @@ test("edit refreshes a stale grant, saves explicit scopes, and revokes permissio
     expect(route.request().method()).toBe("POST");
     const change = route.request().postDataJSON();
     if (change.target.expectedRevision === 1) {
-      expect(change).toEqual({ target: { kind: "existing", grantId: id, expectedRevision: 1 }, permissions: { scopes: ["triggers:read"] } });
+      expect(change).toEqual({ target: { kind: "existing", grantId: id, expectedRevision: 1 }, permissions: { scopes: ["team:read"] } });
       active = { ...active, revision: 2, scopes: ["integrations:read"] };
       return route.fulfill({ status: 409, json: { error: { message: "The VM grant changed. Refresh it and retry." } } });
     }
@@ -57,7 +57,7 @@ test("edit refreshes a stale grant, saves explicit scopes, and revokes permissio
   });
   await page.goto(origin + "/workloads/" + id);
   await page.getByRole("button", { name: "Edit permissions" }).click();
-  await page.getByLabel("Permission scopes").fill("triggers:read");
+  await page.getByLabel("Permission scopes").fill("team:read");
   await page.getByRole("button", { name: "Save permissions" }).click();
   await expect(page.getByRole("alert")).toHaveText("The VM grant changed. Refresh it and retry.");
   await expect(page.getByText("integrations:read", { exact: true })).toBeVisible();

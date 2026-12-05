@@ -26,11 +26,10 @@ export const githubConfig = (env: Pick<Env, "GITHUB_APP_ID" | "GITHUB_APP_SLUG" 
   webhookSecret: env.GITHUB_WEBHOOK_SECRET,
 });
 
-export const linearConfig = (env: Pick<Env, "LINEAR_CLIENT_ID" | "LINEAR_CLIENT_SECRET" | "LINEAR_OAUTH_SCOPES" | "LINEAR_WEBHOOK_SIGNING_SECRET">) => ({
+export const linearConfig = (env: Pick<Env, "LINEAR_CLIENT_ID" | "LINEAR_CLIENT_SECRET" | "LINEAR_OAUTH_SCOPES">) => ({
   clientId: env.LINEAR_CLIENT_ID,
   clientSecret: env.LINEAR_CLIENT_SECRET,
   scopes: env.LINEAR_OAUTH_SCOPES,
-  webhookSecret: env.LINEAR_WEBHOOK_SIGNING_SECRET,
 });
 
 export const clickupConfig = (env: Pick<Env, "CLICKUP_CLIENT_ID" | "CLICKUP_CLIENT_SECRET">) => ({

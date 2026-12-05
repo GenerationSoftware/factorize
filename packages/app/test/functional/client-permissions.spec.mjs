@@ -17,7 +17,7 @@ test("saving client permissions keeps a blocked integration unchecked until expl
     grantId: "fixture-grant", clientId: "fixture-client", clientName: "Fixture client", ownerUsername: "owner-user",
     availableScopes: [...editedScopes, integrationScope], scopes, revision,
     scopeLabels: { [integrationScope]: "Linear integration access" },
-    credentialScopes: initialScopes, pendingScopes: scopes.filter(scope => !initialScopes.includes(scope)),
+    credentialScopes: scopes, pendingScopes: [],
     authorizationDate: "2026-10-09T12:00:00Z", expiresAt: null, lastUsedAt: null,
   }] }));
   await page.route("**/api/v1/access/authorizations/fixture-grant/permissions", route => {
@@ -54,7 +54,7 @@ test("saving client permissions keeps a blocked integration unchecked until expl
   expect(edits.at(-1)).toEqual({
     scopes: [...editedScopes, integrationScope], expectedRevision: 3,
   });
-  await expect(page.getByRole("status").filter({ hasText: "not active" })).toBeVisible();
+  await expect(page.getByText(/reconnect/i)).toHaveCount(0);
 });
 
 
@@ -114,4 +114,31 @@ test("shows owner and dates in the Clients list and manages the connection on it
   await expect(table.getByRole("link", { name: "Other connection" })).toBeVisible();
   await expect(table.getByRole("cell", { name: "Registered app", exact: true })).toHaveCount(2);
   expect(writes).toEqual([{ name: "Updated assistant" }]);
+});
+
+test("creates an API key with the same integration permission picker", async ({ page, origin }) => {
+  const scope = "integration:18a2410e-ea09-4fe0-af8a-719c0c91e6e2:1";
+  await page.route("**/api/v1/session", route => route.fulfill({ json: {
+    authenticated: true, user: { id: "owner", email: "owner@example.test" },
+    team: { id: "workspace", role: "owner" }, capabilities: [],
+  } }));
+  await page.route("**/api/v1/team-permissions", route => route.fulfill({ json: [
+    { scope: "team:read", name: "team:read", available: true },
+    { scope: "proxy:use", name: "proxy:use", available: true },
+    { scope, name: "Linear", label: "Linear integration access", available: true },
+    { scope: "integration:18a2410e-ea09-4fe0-af8a-719c0c91e6e2:2", name: "Disabled integration", available: false },
+  ] }));
+  await page.route("**/api/v1/access-tokens", route => {
+    expect(route.request().postDataJSON()).toEqual({
+      name: "Integration key", scopes: ["team:read", "proxy:use", scope], expiryDays: 30,
+    });
+    return route.fulfill({ status: 201, json: { token: "fixture-key" } });
+  });
+  await page.goto(origin + "/settings/api-keys/new");
+  await page.getByRole("textbox", { name: "Key name" }).fill("Integration key");
+  await page.getByRole("checkbox", { name: "proxy:use", exact: true }).check();
+  await page.getByRole("checkbox", { name: "Linear integration access" }).check();
+  await expect(page.getByRole("checkbox", { name: "Disabled integration" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Create key", exact: true }).click();
+  await expect(page.getByLabel("One-time API key")).toHaveText("fixture-key");
 });

@@ -5,7 +5,7 @@ import { mountBrowserForms } from "./auth/transport/browser-forms";
 import { mountLinearOAuthRoutes } from "./integrations/providers/linear-oauth-routes";
 import { mountClickupOAuthRoutes } from "./integrations/providers/clickup-oauth-routes";
 import { mountGithubOAuthRoutes } from "./integrations/providers/github-oauth-routes";
-import { mountWebhookIngress } from "./triggers/api/webhook-ingress";
+import { mountGitHubInstallationWebhook } from "./integrations/providers/github-installation-webhook";
 
 const app: BrowserRouter = new Hono();
 
@@ -32,7 +32,7 @@ app.use("/auth/*", async (c, next) => {
 });
 
 app.onError((_error, c) => {
-  console.error(JSON.stringify({ event: "factorize_unexpected_failure", factorizeTailSuppressed: c.req.path.startsWith("/webhooks/cloudflare/") }));
+  console.error(JSON.stringify({ event: "factorize_unexpected_failure" }));
   if (c.req.path.startsWith("/api/v1/")) return c.json({ error: { code: "internal_error", message: "Factorize could not complete this request. Try again shortly." } }, 502);
   return c.text("Internal Server Error", 500);
 });
@@ -42,7 +42,7 @@ mountLinearOAuthRoutes(app);
 mountBrowserForms(app);
 mountClickupOAuthRoutes(app);
 mountGithubOAuthRoutes(app);
-mountWebhookIngress(app);
+mountGitHubInstallationWebhook(app);
 
 // Only explicit application reads receive the static entry point. Callback and
 // protocol routes registered above keep their existing ownership.

@@ -1,6 +1,6 @@
 ---
 title: MCP tool reference
-description: Event, Trigger, and integration operations available through MCP.
+description: Integration, app, and workload operations available through MCP.
 ---
 
 Connect to `https://app.factorize.sh/mcp` using [client authorization](/mcp/overview).
@@ -14,147 +14,34 @@ its input and enforces the operation's required scope.
 {/* mcp-inventory:start */}
 | Tool | Description from MCP discovery |
 | --- | --- |
-| `acknowledge_events` | After durable completion or handoff, acknowledge exact original data.occurrenceId UUIDs on your opted-in subscription. Never pass a recovery wake ID or assume an ordered range. Ack successful work promptly; optional cooldown applies only when a new ID is acknowledged, not on retries. Keep client-local pacing and don't drop unfinished work. |
 | `append_payload_chunk` | Append a small generated UTF8/base64 chunk at the returned payload byte size. Identical retries are safe. |
 | `cancel_api_operation` | Cancel an HTTP operation. Upstream writes may already have taken effect. |
 | `check_hetzner_ssh` | Check SSH access for one owner-enrolled Hetzner Cloud server. Uses the pinned host identity and a Factorize-held credential. Proves fresh key authentication; no SSH channel, commands or remote output. |
 | `create_app` | Register a server-side app. Create client secrets separately in the browser. |
-| `create_event` | Create a durable Event that one or more Triggers can publish. |
 | `create_payload` | Reserve a temporary request body. Open browserUploadUrl to upload an existing file for that connection, or append/finalize generated text in chunks. Pass the finalized handle to request_api bodySource. |
-| `create_trigger` | Create an input Trigger attached to an Event. Credentials are never accepted or returned. |
-| `delete_event` | Permanently delete an Event, all its Triggers and input configurations, and its occurrence history. |
-| `delete_trigger` | Delete an input Trigger |
-| `disable_trigger` | Disable a trigger |
-| `enable_trigger` | Enable a trigger |
 | `fetch_payload` | Import unchanged file bytes from an authorized integration into a temporary request payload. |
 | `finalize_payload` | Finalize an immutable request payload; optional SHA256 verifies exact bytes. |
-| `fire_trigger` | Fire an enabled Trigger and persist an Event occurrence. Reuse idempotencyKey to make retries safe. |
 | `get_api_operation` | Poll a durable HTTP operation. Does not repeat the upstream request. |
 | `get_api_reflection` | Use this first to discover authorized integration APIs and request_api examples. Call request_api with the returned integration ID; no shell or raw credential is needed. Availability is not a credential health check. |
 | `get_app` | Read a registered app's non-secret metadata. |
-| `get_event` | Read an Event and its current payload schema revision. |
-| `get_event_processing_acknowledgments` | Read optional processing acknowledgment settings for your exact active MCP subscription. Off by default; independent of HTTP receipt and client-side throttling. |
 | `get_hetzner_ssh_public_key` | Get this authorized OAuth installation’s public SSH key. The owner must install it on existing servers; the private key is never returned. |
 | `get_ssh_public_key` | Get the public SSH key of this saved Factorize client. Install it on a server account to grant that key access. The private key is never returned. |
-| `get_trigger` | Get a Trigger, its parent Event, and input configuration |
-| `get_webhook_delivery` | Get a webhook delivery and its safe processing timeline. Secrets and payloads are never returned. |
 | `grant_vm_permissions` | Grant or replace Factorize permissions for an existing VM. Use explicit scopes within your effective access. Requires vms:edit. |
 | `import_attachment` | Import a user-attached ChatGPT file directly into temporary artifact storage. Returns a payload handle for request_api. Missing native download URLs require create_payload and its browserUploadUrl. |
 | `list_apps` | List the team's registered server-side apps. Requires apps:manage. |
-| `list_cloudflare_tail_integrations` | Legacy; historical installations only. List installed Cloudflare Tail integrations and reference counts. Signing secrets are never returned. |
-| `list_event_evaluations` | Read recent Event evaluation diagnostics and mapped input, without raw lookup responses. |
-| `list_event_occurrences` | Read durable Event occurrences in reverse recorded order, not UUID order. Reads do not acknowledge processing or define a task batch. |
-| `list_events` | List Events, their current payload schema revisions, and Trigger and occurrence counts. |
 | `list_exe_connections` | List safe metadata for saved exe.dev connections. API tokens are never returned. |
-| `list_github_installations` | List connected GitHub App installations, including the installation IDs needed by GitHub Trigger events. Credentials are never returned. |
-| `list_trigger_webhook_activity` | List matching, rejected, duplicate, and accepted webhook activity for a trigger |
-| `list_triggers` | List triggers and their parent Events |
+| `list_github_installations` | List connected GitHub App installations. Credentials are never returned. |
 | `list_vms` | List active Factorize permission grants for team VMs. Requires vms:read. |
-| `list_webhook_deliveries` | Search tenant-scoped webhook deliveries by provider, delivery ID, event, outcome, trigger, time range, or safe diagnostic text. Results are newest first and cursor paginated. |
 | `query_api_response` | Query a retained response without loading it into context. JSON supports bounded JMESPath fields/projections/filters, text uses line offsets, bytes uses byte offsets. Parsing is limited to 1 MiB; use byte ranges for larger bodies. |
 | `read_api_operation` | Read bounded incremental response bytes, including partial bytes after failure. Poll get_api_operation for status. |
 | `read_api_response` | Read a retained integration response chunk with the same authorization as the original request. |
-| `read_event_delivery_diagnostics` | Read separate safe HTTP and optional processing diagnostics for one original occurrence ID. A 2xx receipt is not acknowledgment. Does not return payloads or callback details or retry deliveries. |
-| `read_event_occurrences` | Read committed Event payloads by occurrenceId or by definitionId and an inclusive recorded-time since value. Follow nextCursor with the same definitionId and since. Read recovery wakes by original data.occurrenceId, not their fresh eventId. Reads do not consume history or acknowledge processing; handle out-of-order work by exact ID. |
 | `rename_mcp_client` | Set the display name of this OAuth connection in Authorized clients. |
-| `replay_unacknowledged_events` | Queue exact unresolved original occurrence IDs on your opted-in subscription, without duplicating business events or bypassing cooldown. Recovery wakes can have fresh event IDs; deduplicate by their original data.occurrenceId. |
 | `request_api` | Call an integration discovered by get_api_reflection. Use its integration ID and relative path; no VM, shell or credential is needed. Credentials stay in Factorize. OAuth requires proxy:use. Use read_api_response for retained response handles. |
 | `revoke_vm_permissions` | Revoke a VM's Factorize permissions. The VM keeps running. Requires vms:edit. |
 | `run_aws_script` | Run Python in the AWS-hosted MCP sandbox through an AWS connection whose owner granted this OAuth installation Use access. The customer role controls AWS API permissions; permitted writes can change resources and incur charges. Never assume a retry after timeout is safe. |
-| `set_event_processing_acknowledgments` | Opt in to processing acknowledgments for future occurrences on your exact MCP subscription. Turning off waives unresolved acknowledgments and clears cooldown; does not alter standard MCP subscription behavior. |
 | `ssh_exec` | Run one non-interactive SSH command. Supply a saved targetId or a hetznerServerId from the native Hetzner server list. For Hetzner, Factorize saves the Ed25519 host fingerprint after the first successful login and blocks changes. Set username to a non-root account with the client key installed (default: factorize-agent or the saved username). The server decides if this client's key is authorized. Each call opens a fresh command channel, possibly on a warm connection. Do not retry a timed-out command blindly. |
-| `test_trigger_webhook_conditions` | Evaluate conditions on supplied prepared webhook context. No authentication of the example, routing, live GitHub verification, or Trigger firing. |
 | `update_app` | Update redirect URLs, visibility, or enabled state for a registered app. |
-| `update_event` | Create a new Event payload schema revision; existing occurrences retain their original revision. |
-| `update_trigger` | Replace a Trigger's input configuration and Event parent. |
 {/* mcp-inventory:end */}
-
-## Events and occurrences
-
-`list_events` and `get_event` discover Event definitions and their payload
-schemas. `create_event` and `update_event` manage those definitions. Each Event
-may have multiple Triggers. An enabled Trigger publishes an occurrence only
-after validating the payload against the Event's current JSON schema.
-
-Subscribe to `factorize://events/{eventId}/occurrences` using MCP resource
-subscription support. After a resource-updated notification, read the resource
-to retrieve durable data. `list_event_occurrences` lets a reconnecting client
-recover stored records.
-
-MCP Events clients discover the stable `factorize.occurrence` type with
-`events/list` and subscribe using `arguments: { "event_id": "<uuid>" }`.
-Get the UUID from `create_event` or `list_events`; no plugin refresh is
-needed for new Event definitions after the one-time catalog refresh. Reuse the
-same name, arguments, and callback to renew or unsubscribe. Existing per-Event
-subscriptions keep their original names and continue receiving webhooks.
-Each notification includes the occurrence and definition IDs. Call
-`read_event_occurrences` with `occurrenceId` for the committed payload. For a
-wake without an ID, call it with the saved `definitionId` and a recent `since`
-time, and follow `nextCursor` with the same definition and time. Windowed reads
-use recorded time so recent arrivals with older source timestamps appear.
-Reads leave history intact.
-
-Use `read_event_delivery_diagnostics` with an exact `occurrenceId` to
-inspect outbound MCP webhook delivery. `no_delivery_records` means the
-occurrence exists but no delivery rows are recorded; a missing occurrence
-returns not found. Rows distinguish pending/sending, accepted, failed, and
-cancelled delivery. They show opaque subscription IDs, attempt counts, safe outcome codes, HTTP status,
-and timestamps, never payloads or callback details. Callback acceptance is
-not proof that a downstream task ran. This is separate from inbound webhook
-delivery tools and cannot retry an outbound message.
-
-
-`delete_event` permanently removes the Event, all attached Triggers and input
-configurations, and all stored occurrences.
-
-### Optional processing acknowledgments
-
-The standard MCP subscription request and HTTP delivery behavior are unchanged.
-HTTP 2xx means the callback accepted the wake, not that a task ran. Opt in for
-future occurrences on the exact subscription using
-`set_event_processing_acknowledgments` after subscribing. The setting is off
-by default. The same active OAuth grant with `triggers:read` can read it with
-`get_event_processing_acknowledgments`.
-
-- Acknowledge promptly **after** durable processing or handoff. Call
-  `acknowledge_events` with the exact `subscription_id` and successful original
-  `event_ids` from `data.occurrenceId`. Arrays accept 1–100 UUIDs. An ACK
-  reports newly processed, already processed, and not acknowledged IDs; do not
-  treat the last group as completed work.
-- A wake may arrive out of order or contain only part of the work. A recovery
-  webhook may use a fresh top-level `eventId`; read and deduplicate by the
-  unchanged original `data.occurrenceId`. UUIDs do not imply ordering or a
-  high-water mark. Do not assume a platform batch window, run cap, or check
-  cadence. Page durable history by its documented cursor and retain any work
-  you cannot complete; do not silently drop it.
-- To rate limit, pace in your client first. An optional `cooldown_seconds`
-  (1–3600) on an ACK with newly completed work pauses delivery only on that
-  subscription. Retrying the same ACK does not extend cooldown. Delayed
-  delivery remains durable and resumes when cooldown expires even without a
-  new event.
-- If the ACK timeout expires, Factorize sends bounded recovery wakes for that
-  original occurrence. Use `read_event_delivery_diagnostics` to distinguish HTTP
-  acceptance from awaiting ACK, processed, waived, cancelled, and exhausted.
-  `replay_unacknowledged_events` queues exact unresolved IDs on your active
-  opted-in subscription, subject to cooldown; it does not create business
-  occurrences or replay completed work.
-- Turning off waives unresolved acknowledgments, cancels unstarted recovery,
-  and clears subscription cooldown. Turning it on again applies only to
-  future occurrences. A reactivated subscription is a fresh generation and
-  starts with acknowledgments off.
-
-
-## Triggers
-
-A Trigger belongs to one Event and watches a schedule, signed webhook/provider
-input, or manual fire request. Duplicate deliveries are deduplicated. Reuse the
-same `idempotencyKey` after an uncertain manual fire. Webhook activity tools
-show safe processing outcomes without exposing secrets or raw payloads.
-
-`create_trigger` and `update_trigger` require a parent `eventId` and an
-explicit `sources` array of input configurations. For a manual-only Trigger,
-send `sources: [{ "kind": "manual" }]`. Read a Trigger before replacing its
-configuration.
 
 ## Integration APIs
 
@@ -180,7 +67,7 @@ reuse it for retries. Initial enrollment requires a running Machine with
     "app": "my-app",
     "requestKey": "my-app-workload-1"
   },
-  "permissions": { "scopes": ["triggers:read"] }
+  "permissions": { "scopes": ["integrations:read"] }
 }
 ```
 
@@ -220,24 +107,3 @@ the 64-byte JWS format. Include these claims:
 Send the proof within 60 seconds and sign a fresh proof for every retry. MCP
 workloads need a transport that can set dynamic HTTP headers. The VM uses
 the scopes in its saved grant and refreshes its provider token before expiry.
-
-## Opt-in Event enrichment
-
-An Event can define an ordered `enrichment.extraDataUrls` list and one boolean
-JMESPath `rule`. A Trigger attached to it supplies an `inputMapping` from dotted
-paths in its evidence to common, scalar input keys. Usual Trigger prefilters
-run first. Each lookup uses a fixed integration and HTTP method. Its path is
-relative to that integration; Mustache variables can reference `input.name`
-or an earlier `lookups.step.field`. Path values are single safe segments and
-query values are escaped as data. Credentials come only from the authorized
-integration. Configure and edit an enriched Trigger using an OAuth grant with
-the explicit matching integration scopes, `proxy:use`, and `triggers:write`.
-
-The final rule sees the normalized `input` and `lookups`. No lookup response
-bodies are persisted, shown on the Event page, or delivered. Only mapped input
-becomes the occurrence payload; choose those fields deliberately. Diagnostics
-are available through `list_event_evaluations` or the authenticated
-`GET /api/v1/events/{eventId}/evaluations` endpoint. They include named step
-results, a safe failure reason, and mapped input, not raw provider responses.
-Missing inputs, failed lookups, revoked access, and interrupted attempts stop
-evaluation without retrying or creating an occurrence.

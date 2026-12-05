@@ -57,7 +57,7 @@ describe.skipIf(!url)("Fly permission enrollment", () => {
         "SELECT id FROM app.agent_integrations WHERE tenant_id=$1 AND kind='fly'", [f.tenantId],
       )).rows[0]!.id;
       const env = f.env;
-      const auth = { ...f.auth, scopes: ["vms:edit", "vms:read", "team:read", "triggers:read"] };
+      const auth = { ...f.auth, scopes: ["vms:edit","vms:read","team:read","integrations:read"] };
       const recipe = await example("vm-access", "grant_vm_permissions");
       const { kind: _fixtureKind, ...fixtureTarget } = recipe.target;
       const input = { ...fixtureTarget, providerId, app: "demo", permissions: { scopes: [...recipe.permissions.scopes, "vms:read", "team:read"] } };
@@ -86,7 +86,7 @@ describe.skipIf(!url)("Fly permission enrollment", () => {
         }
       });
       vi.stubGlobal("fetch", provider);
-      await expect(provisionVmGrant(env, auth, { ...input, permissions: { scopes: ["vms:read", "triggers:write"] } })).rejects.toMatchObject({ status: 403 });
+      await expect(provisionVmGrant(env, auth, { ...input, permissions: { scopes: ["vms:read", "team:write"] } })).rejects.toMatchObject({ status: 403 });
       expect(provider).not.toHaveBeenCalled();
       await expect(provisionVmGrant(env, auth, input)).rejects.toMatchObject({ code: "vm_verification_failed" });
       expect(attemptedIds).toEqual([]);
@@ -98,7 +98,7 @@ describe.skipIf(!url)("Fly permission enrollment", () => {
       failDiscovery = false;
       const active = await provisionVmGrant(env, auth, input);
       expect(attemptedIds).toEqual([active.id, active.id]);
-      expect(active).toMatchObject({ scopes: ["triggers:read", "vms:read", "team:read"], issuer, machine_key: "example/demo/1234abcd" });
+      expect(active).toMatchObject({ scopes: ["integrations:read", "vms:read", "team:read"], issuer, machine_key: "example/demo/1234abcd" });
       expect(active.public_key).not.toHaveProperty("d");
       expect(await repository.list()).toHaveLength(1);
       expect((await provisionVmGrant(env, auth, input)).id).toBe(active.id);
@@ -134,15 +134,9 @@ describe.skipIf(!url)("Fly permission enrollment", () => {
       const listPath = "/api/v1/vms";
       const listResponse = await invoke(listPath, requestProof(active.id, token, "GET", f.env.APP_ORIGIN + listPath));
       expect(listResponse.status).toBe(200);
-      expect(await listResponse.json()).toMatchObject([{ id: active.id, scopes: ["triggers:read", "vms:read", "team:read"] }]);
+      expect(await listResponse.json()).toMatchObject([{ id: active.id, scopes: ["integrations:read", "vms:read", "team:read"] }]);
       const mcp = (tool: { name: string; arguments: unknown }) => invoke("/mcp", requestProof(active.id, token, "POST", f.env.APP_ORIGIN + "/mcp"), token, tool);
       expect(await (await mcp({ name: "list_vms", arguments: {} })).text()).toContain(active.id);
-      expect((await mcp({ name: "list_events", arguments: {} })).status).toBe(200);
-      const eventPath = "/api/v1/events";
-      const events = await invoke(eventPath, requestProof(active.id, token, "GET", f.env.APP_ORIGIN + eventPath));
-      expect(events.status).toBe(200);
-      expect(await events.json()).toEqual([]);
-
       expect(await (await mcp({ name: "revoke_vm_permissions", arguments: { grantId: active.id } })).text()).toContain("insufficient_scope");
 
       const sessionRequest = (path: string, method: string, body?: unknown) => worker.fetch(new Request(f.env.APP_ORIGIN + path, {
@@ -169,7 +163,7 @@ describe.skipIf(!url)("Fly permission enrollment", () => {
       const call = async (name: string, args: unknown) => (await invoke("/mcp", requestProof(next.id, nextToken, "POST", mcpUrl),
         nextToken, { name, arguments: args }, next.id)).text();
       const nextTarget = { kind: "existing", grantId: next.id, expectedRevision: 1 };
-      expect(await call("grant_vm_permissions", { target: nextTarget, permissions: { scopes: ["vms:read", "triggers:write"] } })).toContain("forbidden");
+      expect(await call("grant_vm_permissions", { target: nextTarget, permissions: { scopes: ["vms:read", "team:write"] } })).toContain("forbidden");
       expect(await call("grant_vm_permissions", { target: nextTarget, permissions: { scopes: ["vms:edit", "vms:read"] } })).not.toContain("isError");
       expect(await repository.get(next.id)).toMatchObject({ revision: 2, scopes: ["vms:edit", "vms:read"] });
       expect(await call("revoke_vm_permissions", { grantId: next.id })).toContain("revoked");

@@ -20,7 +20,7 @@ describe.skipIf(!database)("team consent defaults", () => {
         VALUES($1,$2,'linear','saved','Saved',true,'baseline'),($1,$3,'linear','other','Other',true,'requestable')`,[f.tenantId,saved,other]);
       await f.db.pool.query(`INSERT INTO app.permission_presets(tenant_id,id,name,scopes,is_default)
         VALUES($1,gen_random_uuid(),'Selected',$2,true),($1,gen_random_uuid(),'Not selected',ARRAY['team:write'],false)`,
-        [f.tenantId,["triggers:read","integration:"+saved+":1"]]);
+        [f.tenantId,["team:read","integration:"+saved+":1"]]);
       const block = JSON.stringify({[saved]: false});
       await f.db.pool.query(`INSERT INTO app.agent_identities(tenant_id,kind,subject,user_id,session_version,integration_overrides)
         VALUES($1,'oauth','old-grant',$2,$3,$4)`,[f.tenantId,f.userId,f.auth.sessionVersion,block]);
@@ -33,7 +33,7 @@ describe.skipIf(!database)("team consent defaults", () => {
       const list = await api("GET");
       expect(list.status).toBe(200);
       expect(await list.json()).toEqual(expect.arrayContaining([
-        expect.objectContaining({scope:"triggers:read",isDefault:true}), expect.objectContaining({scope:"team:write",isDefault:false}),
+        expect.objectContaining({scope:"team:read",isDefault:true}), expect.objectContaining({scope:"team:write",isDefault:false}),
         expect.objectContaining({scope:"integration:"+saved+":1",isDefault:true,preferenceSet:true}),
         expect.objectContaining({scope:"integration:"+other+":1",isDefault:false,preferenceSet:true}),
       ]));

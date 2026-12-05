@@ -19,10 +19,10 @@ describe("browser router capability mounts", () => {
   });
 
   it.each([
-    ["/webhooks/linear", 401],
-    ["/webhooks/clickup/test-tenant", 400],
+    ["/webhooks/linear", 404],
+    ["/webhooks/clickup/test-tenant", 404],
     ["/webhooks/github", 401],
-    ["/webhooks/cloudflare/test-tenant/test-trigger", 410],
+    ["/webhooks/cloudflare/test-tenant/test-trigger", 404],
   ])("dispatches ingress independently of static assets: %s", async (path, status) => {
     const response = await app.request(env.APP_ORIGIN + path, { method: "POST", body: "invalid" }, env);
     expect(response.status).toBe(status);

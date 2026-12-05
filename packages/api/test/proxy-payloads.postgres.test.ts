@@ -11,7 +11,7 @@ vi.mock("@cloudflare/workers-oauth-provider",()=>({OAuthProvider:class{},Authori
 describe.skipIf(!process.env.AUTH_TEST_DATABASE_URL)("temporary payloads and attachment contracts",()=>{
  let f:Awaited<ReturnType<typeof loadingFixture>>,payloads:ProxyPayloads,auth:any,integration:string;const objects=new Map<string,Uint8Array>();
  beforeAll(async()=>{
-  f=await loadingFixture(process.env.AUTH_TEST_DATABASE_URL!);auth={...f.auth,authMethod:"oauth",oauthGrantId:"payloads",oauthClientId:"fixture",oauthExpiresAt:Date.now()/1000+3600,scopes:["proxy:use","triggers:read"]};payloads=new ProxyPayloads(f.env,auth);
+  f=await loadingFixture(process.env.AUTH_TEST_DATABASE_URL!);auth={...f.auth,authMethod:"oauth",oauthGrantId:"payloads",oauthClientId:"fixture",oauthExpiresAt:Date.now()/1000+3600,scopes:["proxy:use","team:read"]};payloads=new ProxyPayloads(f.env,auth);
   f.env.PROXY_ARTIFACTS={put:async(k:string,v:ArrayBuffer)=>objects.set(k,new Uint8Array(v).slice()),get:async(k:string,o:any)=>{let bytes=objects.get(k);if(!bytes)return null;bytes=o?.range?bytes.slice(o.range.offset,o.range.offset+o.range.length):bytes;return {arrayBuffer:async()=>bytes!.buffer,body:new ReadableStream({start(c){c.enqueue(bytes!);c.close();}})};}} as any;
   const id=crypto.randomUUID();await new CredentialRepository(f.db,f.tenantId,f.env.CREDENTIAL_ENCRYPTION_KEY).write({id,kind:"bearer",name:"Fixture",origin:"https://fixture.example.com",description:null,expectedRevision:0,idempotencyKey:crypto.randomUUID(),operation:"upsert",managedSecret:"private-upstream"});integration=(await f.db.pool.query("UPDATE app.agent_integrations SET policy='baseline' WHERE tenant_id=$1 AND credential_id=$2 RETURNING id",[f.tenantId,id])).rows[0].id;
  });

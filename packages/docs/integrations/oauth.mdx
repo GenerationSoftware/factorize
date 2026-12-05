@@ -1,26 +1,17 @@
 ---
 title: Integration access
-description: Connect external services used by Trigger inputs and MCP clients.
+description: Connect external services used by MCP clients and API keys.
 ---
 
-Integrations hold server-side credentials used to validate provider webhooks or
-make authorized API requests. Select only the integrations needed for your
-Triggers or MCP connection. Credentials are encrypted and never returned by
+Integrations hold server-side credentials used to make authorized API requests. Select only the integrations needed for your
+MCP connection or API key. Credentials are encrypted and never returned by
 Factorize APIs.
 
 Bearer API, GitHub, Linear, ClickUp, X, Fly.io, exe.dev, Amp, and Cloudflare REST API
-integrations have distinct setup flows. Cloudflare Tail is retired. Use the browser's Integrations page to connect or revoke
+integrations have distinct setup flows. Use the browser's Integrations page to connect or revoke
 credentials and to choose which MCP clients may access them.
 
-Choose **Delete** on a supported integration to preview its impact, then confirm.
-Deleting removes the connection from Factorize, not the provider. For Linear,
-Factorize removes its saved OAuth connection and webhook routing for that
-workspace. Affected Trigger sources, Event lookups, and client or workload
-access are listed before confirmation. A Trigger with no sources left is
-removed, but Event definitions, subscriptions, and recorded occurrences are
-kept. Reconnecting does not restore removed configuration or grants.
-
-
+Choose **Delete** on a supported integration to preview which clients and workloads lose access.
 ### Hetzner Cloud
 
 Add the project in **Integrations → Hetzner Cloud** with a Hetzner project

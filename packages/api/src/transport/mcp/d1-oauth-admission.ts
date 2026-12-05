@@ -56,7 +56,7 @@ export async function admitD1OAuth(db: D1Database, redirectUri: string | null, r
     db.prepare(`UPDATE oauth_installations AS i SET
       active_grant_id=?3,
       active_session_version=(SELECT session_version FROM native_oauth_issuances WHERE id=?1 AND claim=?2),
-      active_scopes=?4,
+      active_scopes=?4,live_scopes='[]',
       selected_scopes=(SELECT selected_scopes FROM native_oauth_issuances WHERE id=?1 AND claim=?2),
       policy_revision=policy_revision+1
       WHERE revoked_at IS NULL AND EXISTS (

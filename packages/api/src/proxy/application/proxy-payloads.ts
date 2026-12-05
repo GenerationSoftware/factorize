@@ -33,7 +33,7 @@ export class ProxyPayloads {
    }
    const member=await new IdentityRepository(this.db,this.auth.tenantId).member(this.auth.userId);
    if(row.owner_user_id!==this.auth.userId||member?.role!=="owner"||member.sessionVersion!==this.auth.sessionVersion)throw fail(403,"forbidden","This upload belongs to another identity.");
-   const owner=(await this.db.pool.query("SELECT revoked_at FROM app.agent_identities WHERE tenant_id=$1 AND id=$2",[row.tenant_id,row.identity_id])).rows[0];if(!owner||owner.revoked_at)throw fail(403,"forbidden","The originating connection was revoked.");
+   const owner=(await this.db.pool.query("SELECT revoked_at FROM app.agent_identities WHERE tenant_id=$1 AND id=$2 AND subject NOT LIKE 'access-token:%'",[row.tenant_id,row.identity_id])).rows[0];if(!owner||owner.revoked_at)throw fail(403,"forbidden","The originating connection was revoked.");
   }else if((await this.identity()).id!==row.identity_id)throw fail(403,"forbidden","Payload belongs to another connection.");
   return row;
  }

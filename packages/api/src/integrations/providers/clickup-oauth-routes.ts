@@ -28,10 +28,7 @@ export function mountClickupOAuthRoutes(app: BrowserRouter) {
     const teamsResponse = await fetchWithoutRedirects("https://api.clickup.com/api/v2/team", { headers: { Authorization: tokens.access_token } });
     const teams = await teamsResponse.json() as any, team = teams.teams?.[0];
     if (!teamsResponse.ok || !team?.id) return c.text("Could not identify a ClickUp workspace", 502);
-    const hookResponse = await fetchWithoutRedirects(`https://api.clickup.com/api/v2/team/${encodeURIComponent(team.id)}/webhook`, { method: "POST", headers: { Authorization: tokens.access_token, "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: `${c.env.APP_ORIGIN}/webhooks/clickup/${encodeURIComponent(session.tenantId)}`, events: ["taskCreated", "taskUpdated", "taskStatusUpdated", "taskAssigneeUpdated", "taskTagUpdated", "taskMoved"] }) });
-    const hook = await hookResponse.json() as any;
-    if (!hookResponse.ok || !hook.id) return c.text("Could not register the ClickUp webhook", 502);
-    await providerConnections(c.env,session.tenantId).put("clickup", { accessToken: tokens.access_token, teamId: String(team.id), teamName: team.name, webhookId: String(hook.id), webhookSecret: hook.secret });
+    await providerConnections(c.env,session.tenantId).put("clickup", { accessToken: tokens.access_token, teamId: String(team.id), teamName: team.name });
     deleteCookie(c, "clickup_oauth_state", { path: "/auth/clickup" });
     return c.redirect("/integrations");
   });

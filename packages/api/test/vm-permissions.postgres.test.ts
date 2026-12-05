@@ -52,13 +52,13 @@ describe.skipIf(!url)("VM grant persistence and delegation", () => {
         [f.tenantId, provider],
       );
       await f.db.pool.query(
-        "INSERT INTO app.permission_presets(tenant_id,id,name,scopes) VALUES($1,$2,'Events',ARRAY['triggers:read'])",
+        "INSERT INTO app.permission_presets(tenant_id,id,name,scopes) VALUES($1,$2,'Events',ARRAY['team:read'])",
         [f.tenantId, preset],
       );
-      const auth = { ...f.auth, scopes: ["vms:edit", "triggers:read"] };
-      await expect(resolveVmPermissions(f.db.pool, auth, { presetId: preset, scopes: ["triggers:read"] } as never)).rejects.toMatchObject({ name: "ZodError" });
+      const auth = { ...f.auth, scopes: ["vms:edit", "team:read"] };
+      await expect(resolveVmPermissions(f.db.pool, auth, { presetId: preset, scopes: ["team:read"] } as never)).rejects.toMatchObject({ name: "ZodError" });
       await expect(() => resolveVmPermissions(f.db.pool, auth, { presetId: preset } as never)).rejects.toMatchObject({ name: "ZodError" });
-      const snapshot = await resolveVmPermissions(f.db.pool, auth, { scopes: ["triggers:read"] });
+      const snapshot = await resolveVmPermissions(f.db.pool, auth, { scopes: ["team:read"] });
       const repository = new VmGrantRepository(f.db.pool, f.tenantId);
       const unrelated = new VmGrantRepository(f.db.pool, f.otherTenant);
       const target = { provider_id: provider, provider_kind: "fly" as const, provider_epoch: 1, vm: "machine", vm_app: "app" };
@@ -73,7 +73,7 @@ describe.skipIf(!url)("VM grant persistence and delegation", () => {
       const identity = { machine_key: "verified-machine", issuer: "issuer", subject: "subject", public_key: { kty: "EC" } };
       expect(await repository.activate(grant.id, identity)).toMatchObject({ id: grant.id, revision: 1 });
       await f.db.pool.query("DELETE FROM app.permission_presets WHERE tenant_id=$1 AND id=$2", [f.tenantId, preset]);
-      expect(await repository.list()).toMatchObject([{ id: grant.id, scopes: ["triggers:read"], preset_id: preset }]);
+      expect(await repository.list()).toMatchObject([{ id: grant.id, scopes: ["team:read"], preset_id: preset }]);
       expect(await unrelated.get(grant.id)).toBeUndefined();
       expect(await unrelated.revoke(grant.id, "other")).toBeUndefined();
       expect(await repository.replace(grant.id, 2, [], null, "actor")).toBeUndefined();
@@ -96,39 +96,39 @@ describe.skipIf(!url)("VM grant persistence and delegation", () => {
         [f.tenantId, integrationId],
       );
       await f.db.pool.query(
-        "INSERT INTO app.agent_identities(tenant_id,kind,subject,user_id,session_version,disabled_scopes) VALUES($1,'oauth','client',$2,$3,ARRAY['triggers:write'])",
+        "INSERT INTO app.agent_identities(tenant_id,kind,subject,user_id,session_version,disabled_scopes) VALUES($1,'oauth','client',$2,$3,ARRAY['team:write'])",
         [f.tenantId, f.userId, f.auth.sessionVersion],
       );
       const auth = { ...f.auth, authMethod: "oauth" as const, oauthGrantId: "client", oauthExpiresAt: Date.now() / 1000 + 300,
-        scopes: ["vms:edit", "proxy:use", "triggers:read", "triggers:write"] };
-      await expect(resolveVmPermissions(f.db.pool, { ...auth, oauthExpiresAt: 1 }, { scopes: ["triggers:read"] })).rejects.toMatchObject({ status: 403 });
-      await expect(resolveVmPermissions(f.db.pool, auth, { scopes: ["triggers:read", "triggers:write"] })).rejects.toMatchObject({ status: 403 });
-      expect(await resolveVmPermissions(f.db.pool, auth, { scopes: [scope, "triggers:read"] })).toEqual({ scopes: [scope, "triggers:read"], presetId: null });
+        scopes: ["vms:edit", "proxy:use", "team:read", "team:write"] };
+      await expect(resolveVmPermissions(f.db.pool, { ...auth, oauthExpiresAt: 1 }, { scopes: ["team:read"] })).rejects.toMatchObject({ status: 403 });
+      await expect(resolveVmPermissions(f.db.pool, auth, { scopes: ["team:read", "team:write"] })).rejects.toMatchObject({ status: 403 });
+      expect(await resolveVmPermissions(f.db.pool, auth, { scopes: [scope, "team:read"] })).toEqual({ scopes: [scope, "team:read"], presetId: null });
 
       const freshGrant = { ...auth, oauthGrantId: "fresh-client", initialIntegrationDenials: [integrationId] };
       await expect(resolveVmPermissions(f.db.pool, freshGrant, { scopes: [scope] })).rejects.toMatchObject({ status: 403 });
-      await expect(resolveVmPermissions(f.db.pool, freshGrant, { scopes: ["triggers:read"] })).resolves.toMatchObject({ scopes: ["triggers:read"] });
+      await expect(resolveVmPermissions(f.db.pool, freshGrant, { scopes: ["team:read"] })).resolves.toMatchObject({ scopes: ["team:read"] });
 
       const repository = new VmGrantRepository(f.db.pool, f.tenantId);
-      const vmScopes = ["vms:edit", "proxy:use", "triggers:read"];
+      const vmScopes = ["vms:edit", "proxy:use", "team:read"];
       const target = { provider_id: integrationId, provider_kind: "fly" as const, provider_epoch: 1, vm: "machine", vm_app: "app" };
       const { grant } = await repository.reserve(target, "delegate", vmScopes, null, "oauth:client");
       await repository.activate(grant!.id, { machine_key: "machine", issuer: "issuer", subject: "subject", public_key: { kty: "EC" } });
       const vm = { ...auth, authMethod: "vm" as const, vmGrantId: grant!.id, vmTokenExpiresAt: auth.oauthExpiresAt, scopes: vmScopes };
-      await expect(resolveVmPermissions(f.db.pool, vm, { scopes: [scope, "triggers:read"] })).rejects.toMatchObject({ status: 403 });
-      expect(await resolveVmPermissions(f.db.pool, vm, { scopes: ["triggers:read"] })).toEqual({ scopes: ["triggers:read"], presetId: null });
+      await expect(resolveVmPermissions(f.db.pool, vm, { scopes: [scope, "team:read"] })).rejects.toMatchObject({ status: 403 });
+      expect(await resolveVmPermissions(f.db.pool, vm, { scopes: ["team:read"] })).toEqual({ scopes: ["team:read"], presetId: null });
       await f.db.pool.query("UPDATE app.agent_identities SET integration_overrides=$2 WHERE tenant_id=$1 AND subject='client'", [f.tenantId, { [integrationId]: false }]);
       const proceed = vi.fn(async () => undefined);
-      await expect(writeVmPermissionSnapshot(f.db, auth, { scopes: ["triggers:read", scope] }, proceed)).rejects.toMatchObject({ status: 403 });
+      await expect(writeVmPermissionSnapshot(f.db, auth, { scopes: ["team:read", scope] }, proceed)).rejects.toMatchObject({ status: 403 });
       expect(proceed).not.toHaveBeenCalled();
       expect(await repository.get(grant!.id)).toMatchObject({ scopes: vmScopes, revision: 1 });
       await f.db.pool.query("UPDATE app.agent_integrations SET epoch=2 WHERE tenant_id=$1 AND id=$2", [f.tenantId, integrationId]);
       await expect(resolveVmPermissions(f.db.pool, auth, { scopes: [scope] })).rejects.toMatchObject({ status: 403 });
-      expect(await currentVmScopes(f.db.pool, f.tenantId, ["triggers:read", scope])).toEqual(["triggers:read"]);
+      expect(await currentVmScopes(f.db.pool, f.tenantId, ["team:read", scope])).toEqual(["team:read"]);
       await f.db.pool.query("UPDATE app.agent_identities SET revoked_at=now() WHERE tenant_id=$1 AND subject='client'", [f.tenantId]);
       expect(await repository.list()).toMatchObject([{ id: grant!.id, scopes: vmScopes }]);
       await repository.revoke(grant!.id, "session:owner");
-      await expect(resolveVmPermissions(f.db.pool, vm, { scopes: ["triggers:read"] })).rejects.toMatchObject({ status: 403 });
+      await expect(resolveVmPermissions(f.db.pool, vm, { scopes: ["team:read"] })).rejects.toMatchObject({ status: 403 });
     } finally {
       await f.cleanup();
     }

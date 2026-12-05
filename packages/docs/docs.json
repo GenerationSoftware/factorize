@@ -29,8 +29,7 @@
             "group": "Work with your agent",
             "pages": [
               "work/use-an-api",
-              "work/vm-access",
-              "work/triggers"
+              "work/vm-access"
             ]
           },
           {
@@ -38,9 +37,8 @@
             "pages": ["integrations/aws"]
           },
           {
-            "group": "Event sources",
+            "group": "Provider integrations",
             "pages": [
-              "integrations/events",
               "integrations/github",
               "integrations/clickup",
               "integrations/oauth"
@@ -49,15 +47,12 @@
           {
             "group": "Troubleshooting",
             "pages": [
-              "troubleshooting/connection",
-              "troubleshooting/events"
-            ]
+              "troubleshooting/connection"]
           },
           {
             "group": "Reference",
             "pages": [
               "mcp/tools",
-              "concepts",
               "api/reference",
               "api/authentication",
               "api/discovery",

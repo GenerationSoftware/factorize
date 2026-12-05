@@ -11,14 +11,3 @@ export const resourceAction=async<T>(action:()=>Promise<T>):Promise<T>=> {
         throw error;
       }
     };
-
-export const eventAction = async <T>(action: () => Promise<T>): Promise<T> => {
-      try { return await action(); }
-      catch (error) {
-        if (error instanceof ServiceError && (error.status === 401 || error.status === 403)) {
-          throw new ProtocolError(-32024, error.message);
-        }
-        if (error instanceof ProtocolError) throw error;
-        throw new ProtocolError(ProtocolErrorCode.InternalError, "Factorize could not complete this Events request.");
-      }
-    };

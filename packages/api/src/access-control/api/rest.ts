@@ -1,22 +1,16 @@
-import { clientPermissionsUpdate, clientNameInput, authorizedClient, accessToken, createdAccessToken, teamPermissionList, teamPermissionUpdate } from "./access-contracts";
+import { clientPermissionsUpdate, clientNameInput, authorizedClient, accessTokenBody, accessToken, createdAccessToken, teamPermissionList, teamPermissionUpdate, teamResponse } from "./access-contracts";
 import { okResult } from "../../transport/rest/result-contracts";
 
 import { z } from "zod";
 
-import { scopeSchema, teamResponse } from "../../triggers/api/trigger-schemas";
 
 import { route, jsonSchema, type RouteContract } from "../../transport/rest/route-contract";
 
-const accessTokenBody = z.object({
-  name: z.string().trim().min(1).max(100),
-  scopes: z.array(scopeSchema).min(1),
-  expiryDays: z.union([z.literal(7), z.literal(30), z.literal(90)]),
-});
 export const accessRoutes = [
   route(
     "GET",
     "/api/v1/access/authorized-clients",
-    "triggers:read",
+    "team:read",
     {
       summary: "List authorized OAuth clients",
       responses: {
@@ -36,7 +30,7 @@ export const accessRoutes = [
   route(
     "GET",
     "/api/v1/access-tokens",
-    "triggers:read",
+    "team:read",
     {
       summary: "List access tokens",
       responses: {
@@ -56,9 +50,10 @@ export const accessRoutes = [
   route(
     "POST",
     "/api/v1/access-tokens",
-    "triggers:write",
+    "team:write",
     {
       summary: "Create an access token",
+      description: "Choose from the workspace permissions and currently available integration permissions. Each integration permission is bound to its current revocation epoch.",
       responses: { "201": { description: "Created token", content: { "application/json": { schema: jsonSchema(createdAccessToken, "output") } } } },
     },
     (service, { body }) => service.access.createAccessToken(body),
@@ -67,7 +62,7 @@ export const accessRoutes = [
   route(
     "DELETE",
     "/api/v1/access-tokens/{tokenId}",
-    "triggers:write",
+    "team:write",
     {
       summary: "Revoke an access token",
       responses: { "200": { description: "Revoked" } },
@@ -75,14 +70,14 @@ export const accessRoutes = [
     (service, { params }) => service.access.revokeAccessToken(params.tokenId),
     { ownerSession: true },
   ),
-  route("PUT", "/api/v1/access/authorizations/{grantId}/name", "triggers:write", {
+  route("PUT", "/api/v1/access/authorizations/{grantId}/name", "team:write", {
     summary: "Rename an authorized OAuth connection",
     description: "Interactive owner session required. Changes only this connection’s display name, not the registered app name or permissions.",
     responses: { "200": { description: "Connection renamed", content: { "application/json": { schema: jsonSchema(clientNameInput, "output") } } } },
   }, (service, { params, body }) => service.access.renameAuthorizedClient(params.grantId, body), { ownerSession: true, body: clientNameInput }),
-  route("PUT", "/api/v1/access/authorizations/{grantId}/permissions", "triggers:write", {
-    summary: "Save the selected permissions for one OAuth connection",
-    description: "The authenticated owner sets the connection policy. Removals and Hetzner access changes take effect immediately. Other additions need a fresh authorization for this same connection. This never enlarges an existing bearer or refresh credential.",
+  route("PUT", "/api/v1/access/authorizations/{grantId}/permissions", "team:write", {
+    summary: "Update permissions for one OAuth connection",
+    description: "The authenticated owner updates the active connection policy. Permission additions and removals apply immediately to that connection. OAuth credentials keep their original token scope claims.",
     responses: {"200": {description: "Permissions saved", content: {"application/json": {schema: jsonSchema(okResult, "output")}}}},
   }, (service, {params, body}) => service.access.updateClientPermissions(params.grantId, body), {ownerSession: true, body: clientPermissionsUpdate}),
   route("GET", "/api/v1/team-permissions", "team:read", {
@@ -91,11 +86,11 @@ export const accessRoutes = [
   route("PUT", "/api/v1/team-permissions", "team:write", {
     summary: "Change one workspace consent default", responses: { "200": { description: "Default updated", content: { "application/json": { schema: jsonSchema(okResult, "output") } } } },
   }, (service, { body }) => service.access.updateTeamPermission(body), { ownerSession: true, body: teamPermissionUpdate }),
-  route("DELETE", "/api/v1/access/authorizations/{grantId}", "triggers:write", {summary:"Revoke one isolated OAuth connection", description:"Other connections, including copies of the same client, retain their approvals.",responses:{"200":{description:"Authorization revoked",content:{"application/json":{schema:jsonSchema(z.object({revoked:z.number().int()}),"output")}}}}}, (service,{params})=>service.access.revokeOAuthAuthorization(params.grantId), {ownerSession:true}),
+  route("DELETE", "/api/v1/access/authorizations/{grantId}", "team:write", {summary:"Revoke one isolated OAuth connection", description:"Other connections, including copies of the same client, retain their approvals.",responses:{"200":{description:"Authorization revoked",content:{"application/json":{schema:jsonSchema(z.object({revoked:z.number().int()}),"output")}}}}}, (service,{params})=>service.access.revokeOAuthAuthorization(params.grantId), {ownerSession:true}),
   route(
     "DELETE",
     "/api/v1/access/authorized-clients/{clientId}",
-    "triggers:write",
+    "team:write",
     {
       summary: "Revoke a client only when it has one connection",
       description: "If this app has several connections, use the exact connection endpoint instead.",

@@ -17,7 +17,7 @@ import { AgentApiError } from "../../proxy/application/agent-api";
 
 import { integrationStatus } from "../api/connection-contracts";
 import { accessToken } from "../../access-control/api/access-contracts";
-import { namedOption, providerOptions, githubRepository, githubInstallation, tailIntegration } from "../api/editor-contracts";
+import { namedOption, providerOptions, githubRepository, githubInstallation } from "../api/editor-contracts";
 import { z } from "zod";
 
 import type { Env, OAuthProps } from "../../types";
@@ -70,7 +70,7 @@ export class IntegrationsService {
     const {evidence,change,...impact}=await inspectD1IntegrationImpact(db,tenantId,{kind,id});
     const fingerprint=await hmac(JSON.stringify([tenantId,userId,sessionVersion,kind,id,stamp,evidence,impact]),
       signingConfig(this.env).sessionSecret);
-    return {change,preview:{fingerprint,sources:[],...impact}};
+    return {change,preview:{fingerprint,...impact}};
   }
 
   private async d1BearerPreview(db:D1Database,repository:D1BearerConnections,id:string) {
@@ -136,7 +136,6 @@ export class IntegrationsService {
 
   async listGitHubInstallations() { await this.authorize("integrations:read"); return publicValue(z.array(githubInstallation), JSON.parse(JSON.stringify(await githubInstallations(this.env,this.auth.tenantId).installations()))); }
 
-  async listTailIntegrations() { await this.authorize("integrations:read"); return publicValue(z.array(tailIntegration), await this.integrations().tails()); }
 
   async cloudflareState() {
     await this.authorizeOwnerSession("integrations:read");
@@ -232,9 +231,7 @@ export class IntegrationsService {
 
   async saveAmpIntegration(input: any) { await this.authorize("integrations:write"); return this.integrations().saveAmp(input); }
 
-  async saveTailIntegration(input: any) { await this.authorize("integrations:write"); return this.integrations().saveTail(input); }
 
-  async testTailIntegration(id: string) { await this.authorize("integrations:write"); const result = await this.integrations().testTail(id); if (!result) throw new ServiceError(404, "not_found", "Integration not found"); return result; }
 
   async listXConnections() {
     await this.authorizeOwnerSession("integrations:read");
@@ -365,11 +362,6 @@ export class IntegrationsService {
     }
   }
 
-  async removeTailIntegration(id: string) {
-    await this.authorize("integrations:write");
-    await this.confirmRemoval({kind:"cloudflareTail",id});
-    return {id,deleted:true};
-  }
 
   async linearProjects() { await this.authorize("integrations:read"); return publicValue(z.array(namedOption), await this.providers().linearProjects()); }
 

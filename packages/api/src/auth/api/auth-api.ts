@@ -25,7 +25,7 @@ export function safeReturnTo(value: string | undefined): string {
   try {
     const url = new URL(value, "https://local.invalid");
     if (url.origin !== "https://local.invalid") return "/integrations";
-    if (!/^\/(?:authorize|device|integrations|events|vms|app-consent|clients(?:\/[^/]+)?|apps(?:\/registered)?|workloads(?:\/[^/]+)?|triggers(?:\/[^/]+(?:\/(?:edit|settings(?:\/(?:general|context|events))?))?)?|settings(?:\/(?:two-factor|profile|permissions|apps|integrations|api-keys(?:\/new)?|authorized-clients|password))?)$/.test(url.pathname)) return "/integrations";
+    if (!/^\/(?:authorize|device|integrations|vms|app-consent|clients(?:\/[^/]+)?|apps(?:\/registered)?|workloads(?:\/[^/]+)?|settings(?:\/(?:two-factor|profile|permissions|apps|integrations|api-keys(?:\/new)?|authorized-clients|password))?)$/.test(url.pathname)) return "/integrations";
     return url.pathname + url.search + url.hash;
   } catch { return "/integrations"; }
 }
@@ -442,7 +442,7 @@ async function executeD1Auth(db: D1Database, action: AuthAction, request: Reques
       }
       if (action === "session") return authJson(sessionResponse.parse({
         authenticated: true, user: { id: row.user_id, email: row.email },
-        team: { id: row.tenant_id, name: null, role: "owner" }, capabilities: ["triggers:read", "triggers:write", "team:read", "team:write", "integrations:read", "integrations:write"],
+        team: { id: row.tenant_id, name: null, role: "owner" }, capabilities: ["team:read", "team:write", "integrations:read", "integrations:write"],
         hasPassword: !!row.password_hash, googleManagedRecovery: !!row.google_managed, expiresAt: new Date(session.exp * 1000).toISOString(),
       }));
       if (action === "device-preview" || action === "device-decision") {

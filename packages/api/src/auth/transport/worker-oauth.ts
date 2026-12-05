@@ -6,7 +6,6 @@ import { adoptLegacyCredential } from "../../access-control/application/oauth-in
 
 import { mcpOAuthChallenge, withRefreshAdmission } from "../../transport/mcp/mcp-oauth-auth";
 
-import { wakeMcpDeliveries } from "../../subscriptions/application/wake-delivery";
 import { staticApp } from "../../runtime/static-app";
 import { OAuthProvider, AuthorizationError, getOAuthApi, type OAuthProviderOptions } from "@cloudflare/workers-oauth-provider";
 import app from "../../index";
@@ -130,7 +129,6 @@ export async function dispatchOAuth(request: Request, env: Env, ctx: ExecutionCo
     const form = await request.clone().formData().catch(() => null);
     if (form?.get("grant_type") === DEVICE_GRANT) return deviceToken(request, env, { fetch: exchange }, ctx);
     const response = await exchange(request, env, ctx);
-    if (response.ok && form?.get("grant_type") === "authorization_code") ctx.waitUntil(wakeMcpDeliveries(env).catch(() => {}));
     return response;
   }
   const response = await oauth.fetch(request, env, ctx);

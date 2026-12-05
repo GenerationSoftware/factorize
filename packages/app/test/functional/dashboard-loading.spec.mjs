@@ -2,7 +2,6 @@ import { test, expect } from "./fixtures.mjs";
 
 const pages = [
   { path: "/clients", chunk: "authorized-clients", endpoint: "/api/v1/access/authorized-clients", title: "Clients", empty: "No authorized clients." },
-  { path: "/events", chunk: "events", endpoint: "/api/v1/events", title: "Events", empty: "No Events yet." },
   { path: "/workloads", chunk: "workloads", endpoint: "/api/v1/vms", title: "Workloads", empty: "No workloads have Factorize permissions." },
 ];
 const owner = { authenticated: true, user: { id: "owner" }, team: { id: "team", name: "Team" }, capabilities: ["vms:read"] };
@@ -24,7 +23,9 @@ for (const route of pages) {
       reads++;
       await request.fulfill({ json: [] });
     });
-    await page.route("**/api/v1/app-connections", request => request.fulfill({ json: [] }));
+    for (const endpoint of ["team-permissions", "app-connections", "apps"]) {
+      await page.route("**/api/v1/" + endpoint, request => request.fulfill({ json: [] }));
+    }
 
     try {
       const pendingSession = page.waitForRequest(origin + "/api/v1/session");
@@ -46,7 +47,8 @@ for (const route of pages) {
       await expect(main.getByRole("heading", { name: route.title, exact: true })).toBeVisible();
       await expect(main.getByText(route.empty, { exact: true })).toBeVisible();
       expect(reads).toBe(1);
-      await nav.getByRole("link", { name: "Apps", exact: true }).click();
+      await nav.getByRole("link", { name: "Settings", exact: true }).click();
+      await page.getByRole("navigation", { name: "Settings", exact: true }).getByRole("link", { name: "Apps", exact: true }).click();
       await expect(main.getByRole("heading", { name: "Apps", exact: true })).toBeVisible();
       await nav.getByRole("link", { name: route.title, exact: true }).click();
       await expect(main.getByText(route.empty, { exact: true })).toBeVisible();

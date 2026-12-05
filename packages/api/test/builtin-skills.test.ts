@@ -6,7 +6,7 @@ import {builtinSkillDocuments,builtinSkillsVersion,builtinSkillUri,builtinSkill,
 
 describe("build-shipped workflow catalog",()=>{
  it("ships the standalone management documents with exact canonical bytes and manifests",async()=>{
-  expect(builtinSkillDocuments.map(skill=>skill.name)).toEqual(["grant-vm-access","manage-triggers","use-an-api"]);
+  expect(builtinSkillDocuments.map(skill=>skill.name)).toEqual(["grant-vm-access","use-an-api"]);
   for(const skill of builtinSkillDocuments){
    const text=await readFile(resolve(import.meta.dirname,"../../../skills",skill.name,"SKILL.md"),"utf8");
    expect(skill.text).toBe(text);expect(skill.frontmatter.name).toBe(skill.name);expect(skill.frontmatter.description.length).toBeGreaterThan(10);
@@ -17,12 +17,8 @@ describe("build-shipped workflow catalog",()=>{
    expect(builtinSkill(uri)).toBe(skill);
   }
  });
- it("covers the live Trigger and Event tools",()=>{
-  for(const term of ["create_trigger","webhook","list_webhook_deliveries"])
-   expect(builtinSkillDocuments.find(skill=>skill.name==="manage-triggers")!.text).toContain(term);
- });
  it("rejects noncanonical and unknown versions/paths",()=>{
-  for(const uri of [builtinSkillUri("missing"),builtinSkillUri("manage-triggers")+"?q=1",builtinSkillUri("manage-triggers").replace("SKILL.md","%53KILL.md"),builtinSkillUri("manage-triggers").replace(builtinSkillsVersion,"old")])expect(()=>builtinSkill(uri)).toThrow();
+  for(const uri of [builtinSkillUri("missing"),builtinSkillUri("use-an-api")+"?q=1",builtinSkillUri("use-an-api").replace("SKILL.md","%53KILL.md"),builtinSkillUri("use-an-api").replace(builtinSkillsVersion,"old")])expect(()=>builtinSkill(uri)).toThrow();
  });
  it("generates deterministically and detects stale embedded content",async()=>{
   // This Node-only generator is never imported by the Worker.

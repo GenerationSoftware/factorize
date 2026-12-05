@@ -5,8 +5,6 @@ import { pruneTotp } from "../auth/application/totp";
 
 import { clearExpiredGoogleSignIns } from "../auth/application/google-sign-in";
 
-import { pruneRevokedMcpSubscriptions } from "../subscriptions/storage/mcp-event-outbox";
-import { wakeMcpDeliveries } from "../subscriptions/application/wake-delivery";
 
 import type { Env } from "../types";
 
@@ -39,10 +37,7 @@ export async function runScheduledMaintenance(env: Env) {
       if (env.SCHEDULER) await env.SCHEDULER.get(env.SCHEDULER.idFromName("global")).fetch("https://scheduler/wake", { method: "POST" });
       return;
     }
-    // Ensure the alarm sweep starts even if a producer's immediate wake was missed.
-    await wakeMcpDeliveries(env).catch(() => {});
     const db = databaseFor(env);
-    await pruneRevokedMcpSubscriptions(db);
     await pruneAccessControl(db);
     // Retire expired VM proofs and incomplete enrollments.
     await clearExpiredGoogleSignIns(db.pool);
@@ -51,4 +46,5 @@ export async function runScheduledMaintenance(env: Env) {
     await pruneBrowserSessions(db);
     await pruneVmGrants(db);
     await db.pool.query("DELETE FROM app.portable_attachments WHERE expires_at <= now()");
+    if (env.SCHEDULER) await env.SCHEDULER.get(env.SCHEDULER.idFromName("global")).fetch("https://scheduler/wake", { method: "POST" });
 }

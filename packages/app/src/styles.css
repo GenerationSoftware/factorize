@@ -44,16 +44,4 @@
 
 /* Let one-finger vertical swipes scroll the page over the graph. */
 
-/* Template overlay shares the editable control's metrics, including wrapping and scroll. */
-.template-editor { position: relative; min-width: 0; }
-.template-editor pre, .template-editor textarea {
-  margin: 0; padding: .625rem .75rem; min-height: 15rem; width: 100%;
-  white-space: pre-wrap; overflow-wrap: break-word; font: .875rem/1.5rem var(--font-mono);
-  tab-size: 4; border: 1px solid transparent; border-radius: .5rem;
-}
-.template-editor pre { position: absolute; inset: 0; pointer-events: none; overflow: hidden; background: transparent; }
-.template-editor textarea { position: relative; background: transparent; color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--color-slate-950); border-color: var(--color-stone-300); }
-[data-theme="dark"] .template-editor textarea { caret-color: var(--color-slate-100); border-color: var(--color-slate-700); }
-.template-editor textarea::placeholder { color: var(--color-slate-500); -webkit-text-fill-color: var(--color-slate-500); }
-
 /* ANSI colors use a stable dark terminal surface in both application themes. */

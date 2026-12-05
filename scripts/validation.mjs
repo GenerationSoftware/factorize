@@ -61,7 +61,7 @@ const browser = [
   npm("browser", "frontend Playwright suite", workspace("factorize-app", "test"), 180_000, ["build", "chromium"]),
 ];
 const staticChecks = [
-  ...["api", "app", "api-client", "tail-relay"].map(bun),
+  ...["api", "app", "api-client"].map(bun),
   npm("skills", "built-in skills drift", ["run", "check:skills"]),
   npm("contract", "OpenAPI drift", ["run", "check:openapi"]),
   npm("client", "generated client drift", workspace("factorize-api-client", "run", "check:generated")),
@@ -74,7 +74,7 @@ const staticChecks = [
   node("harness", "portable proxy harness", ["--test", "scripts/validation-runner.test.mjs"], 30_000),
 ];
 if (process.env.FACTORIZE_COMPARE_TYPECHECK === "1") {
-  staticChecks.push(...["api", "app", "api-client", "tail-relay"].map(name => node(
+  staticChecks.push(...["api", "app", "api-client"].map(name => node(
     "reference-" + name, name + " type check (reference TypeScript)",
     ["node_modules/typescript/bin/tsc", "--noEmit", "--project", "packages/" + name],
   )));
@@ -82,8 +82,6 @@ if (process.env.FACTORIZE_COMPARE_TYPECHECK === "1") {
 const worker = [
   npm("runtime", "hosting, OAuth and MCP Worker runtime", ["run", "test:worker-runtime"], 180_000, ["build", "database"]),
   npm("worker-dry-run", "API Worker dry run", workspace("factorize", "exec").concat(["--", "wrangler", "deploy", "--dry-run"]), 90_000, ["build"]),
-  npm("tail-dry-run", "tail relay Worker dry run", workspace("factorize-tail-relay", "exec").concat(["--", "wrangler", "deploy", "--dry-run"])),
-  npm("conditions", "webhook conditions in workerd", ["run", "test:conditions-runtime"]),
 ];
 const lanes = {
   all: [build, database, ...api, ...browser, ...worker, ...staticChecks],

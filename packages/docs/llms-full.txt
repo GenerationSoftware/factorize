@@ -20,9 +20,7 @@ in [Factorize](https://app.factorize.sh).
   Factorize uses the credentials you connected without handing them to the agent.
 - **Give a VM access.** Give a supported workload its own scoped Factorize
   access, separate from the agent connection.
-- **React to an event.** Use webhook or schedule Triggers, optionally combining
-  inputs and authorized lookups before publishing an Event occurrence.
-  Factorize publishes; the subscriber decides what to do with the occurrence.
+
 
 [Try one of the three pathways](https://docs.factorize.sh/quickstart) or [look up MCP and REST](https://docs.factorize.sh/mcp/tools).
 
@@ -65,27 +63,12 @@ permissions on Factorize's consent page and approve only the grant described
 below. Do not use a shared or production VM for the example.
 
 > Ask me which test VM to use. Give just that VM permission to read Factorize
-> Events. From inside the VM, list the team's Events to verify it works. Do not
+> integration metadata. From inside the VM, list connected GitHub installations to verify it works. Do not
 > grant any other permissions or create or delete a VM.
 
-An empty Event list from inside the VM counts as success. In Factorize, review
+An empty GitHub installation list from inside the VM counts as success. In Factorize, review
 the active grant, then ask the agent to revoke that exact grant and confirm it
 is gone. Revoking Factorize access does not stop the VM. [Agent recipe](https://docs.factorize.sh/work/vm-access)
-
-## React to an event
-
-Approve permission to read and write test Events and Triggers. Start with a
-manual Trigger so you do not need a webhook provider or a scheduled job.
-
-> Create a test Event named hello.factorize with a manual Trigger. If this
-> client can subscribe to it, subscribe before firing. Fire it once with
-> message "hello" and show me the saved occurrence. Do not send a notification
-> or run another job.
-
-Success is a saved occurrence you can also find in **Events**. A client that
-cannot subscribe can still read the saved occurrence. When done, unsubscribe
-if applicable, then have the agent delete only the test Event. Deleting an Event
-also deletes its attached Triggers and stored occurrences. [Agent recipe](https://docs.factorize.sh/work/triggers)
 
 ## Connect your agent
 Source: https://docs.factorize.sh/mcp/overview
@@ -104,8 +87,7 @@ existing credential, start Reconnect in your client and select that same
 connection in the Factorize consent page. You can approve its available saved
 permissions even when the client requests fewer at sign-in. The response lists
 the actual scopes issued. A client that separately narrows the token request
-or rejects the returned scopes may still need changes. Existing tokens never
-gain permissions.
+or rejects the returned scopes may still need changes. Permissions saved in **Clients** apply to the active connection.
 
 In [Factorize](https://app.factorize.sh), review access in **Clients**
 and approved services in **Integrations**. You can change or revoke client
@@ -113,8 +95,7 @@ access there. You do not need to paste a service credential into MCP.
 
 ## Built-in workflow skills
 
-Use `skills/list` to discover `use-an-api`, `grant-vm-access`, and
-`manage-triggers`. Use `skills/get` for the returned manifest, then read its
+Use `skills/list` to discover `use-an-api` and `grant-vm-access`. Use `skills/get` for the returned manifest, then read its
 advertised resource URI. Rediscover the catalog after an update rather than
 pinning an old versioned URI. Clients that do not expose these methods can
 follow the [same recipes](https://docs.factorize.sh/quickstart) in this guide.
@@ -170,89 +151,27 @@ Exe.dev provider-native integration bindings are separate, not Factorize VM gran
    that discover provider connections additionally need `integrations:read`.
    Use the authorized provider connection's ID, not a provider credential.
 2. Call `grant_vm_permissions` with a stable enrollment request key, the
-   existing Machine target, and explicit `permissions.scopes`: only `triggers:read` here. This example
+   existing Machine target, and explicit `permissions.scopes`: only `integrations:read` here. This example
    is an isolated Fly.io fixture; substitute the actual provider connection,
    Machine ID, and app name. Use the live tool schema for other target fields.
 3. From inside the test VM, authenticate using the returned audience, the
    provider's identity proof, and the enrolled guest key. See [VM
    authentication](https://docs.factorize.sh/mcp/tools#authenticate-from-an-enrolled-machine) for the
    signed Fly.io example. Do not copy the private key out of the guest or
-   substitute the human's token. Call `list_events` from the VM or
-   `GET /api/v1/events`; an empty list is valid. Use `list_vms` from the
+   substitute the human's token. Call `list_github_installations` from the VM or
+   `GET /api/v1/providers/github/installations`; an empty list is valid. Use `list_vms` from the
    authorizing client to confirm the exact grant.
 4. Call `revoke_vm_permissions` with that grant ID and check that it no longer
    appears in the active list. This does not stop or delete the VM.
 
 ```json grant_vm_permissions
-{"target":{"kind":"machine","providerId":"11111111-1111-4111-8111-111111111111","vm":"1234abcd","app":"factorize-test","requestKey":"hello-factorize-v1"},"permissions":{"scopes":["triggers:read"]}}
+{"target":{"kind":"machine","providerId":"11111111-1111-4111-8111-111111111111","vm":"1234abcd","app":"factorize-test","requestKey":"hello-factorize-v1"},"permissions":{"scopes":["integrations:read"]}}
 ```
 
 To edit rather than enroll, use target `kind: "existing"`, the grant ID, and
 `expectedRevision` from `list_vms`. Do not add provider APIs to a VM grant
 unless the owner also approves the required API and integration scopes.
 See [MCP tools](https://docs.factorize.sh/mcp/tools#vm-permissions) and [REST reference](https://docs.factorize.sh/api/reference).
-
-## React to an Event
-Source: https://docs.factorize.sh/work/triggers
-
-Human setup: follow [React to an event](https://docs.factorize.sh/quickstart#react-to-an-event).
-Use `triggers:write` for setup, manual fire, and cleanup; use
-`triggers:read` for discovery, subscriptions, and reads.
-
-1. In a test team use `create_event` with a unique test name and an object
-   schema. Use the returned Event UUID as `eventId` in `create_trigger`.
-   Add a manual source to start; no provider credential is needed.
-2. If your client supports subscriptions, subscribe to
-   `factorize://events/{eventId}/occurrences` before firing. Call
-   `fire_trigger` with the returned Trigger ID, a stable `idempotencyKey`,
-   and a message that matches the schema.
-3. Use `list_event_occurrences` to verify the durable record (and to recover
-   after a missed notification). Reuse the key for the same logical fire:
-   it must not create another occurrence. Unsubscribe and use `delete_event`
-   only for the confirmed test Event; deletion cascades to its Triggers
-   and occurrence history.
-
-```json create_event
-{"name":"hello.factorize","payloadSchema":{"type":"object","properties":{"message":{"type":"string"}},"required":["message"]}}
-```
-
-```json create_trigger
-{"eventId":"11111111-1111-4111-8111-111111111111","name":"hello-manual","sources":[{"kind":"manual"}]}
-```
-
-```json fire_trigger
-{"triggerId":"22222222-2222-4222-8222-222222222222","idempotencyKey":"hello-factorize-1","data":{"message":"hello"}}
-```
-
-## What each signal means
-
-- **Occurrence:** A validated Event record was committed. One Event can have
-  several Triggers. It is not proof an agent ran.
-- **Transport receipt:** A resource update tells a client to read; an HTTP
-  callback receipt means a delivery endpoint accepted the request. Neither
-  proves the subscriber finished processing.
-- **Processing ACK:** An optional confirmation by the subscriber, recording
-  durable completion or handoff on its exact subscription and original
-  occurrence ID. It is not inferred from HTTP success.
-- **Execution:** What the subscriber chooses to do. Factorize does not run
-  an agent simply because it published an occurrence.
-
-## Add a real input when ready
-
-Use a [webhook or provider source](https://docs.factorize.sh/integrations/events), or select a schedule
-with a cron expression and time zone. Work with recorded test evidence first.
-Read the existing Trigger with `get_trigger` before replacing a configuration
-with `update_trigger`. Inspect [delivery and ACK diagnostics](https://docs.factorize.sh/mcp/tools#optional-processing-acknowledgments)
-rather than repeating a live action just to verify it.
-
-Optional [Event enrichment](https://docs.factorize.sh/mcp/tools#opt-in-event-enrichment) maps different
-Trigger sources into a common input, evaluates ordered named lookups using
-existing authorized integrations, and applies one final Event-level rule.
-Configure it with an OAuth grant authorized for `triggers:write`,
-`proxy:use`, and every selected integration. Do not add live lookups to a test
-Event. Lookups are not retried; safe evaluation results can be read through
-`list_event_evaluations`, but raw provider response bodies are not stored or
-delivered. The app shows attached Triggers and read-only match logic.
 
 ## AWS
 Source: https://docs.factorize.sh/integrations/aws
@@ -280,77 +199,33 @@ Before enabling setup, configure the Worker secret `AWS_WORKLOAD_SIGNING_KEYS` w
 
 For key rotation, first publish the new public key alongside the old active key and allow for AWS JWKS caching. Then switch the active signer and keep the old public key for the overlap. Never include a private key in the public key set or store it in source control.
 
-## Event payloads and conditions
-Source: https://docs.factorize.sh/integrations/events
-
-An Event has a versioned JSON payload schema. Every Trigger attached to that
-Event publishes an occurrence only when its resulting payload passes the current
-schema. Stored occurrences keep their schema revision and payload.
-
-Webhook Triggers can include conditions evaluated against prepared provider
-context. The condition preview tool evaluates example data only; it does not
-authenticate, route, or publish an occurrence. Repeated delivery IDs are
-idempotent. Inspect safe outcomes with `list_trigger_webhook_activity` and
-`list_webhook_deliveries`.
-
-MCP subscribers receive resource update notifications after an occurrence is
-stored. Notifications indicate that the resource changed; clients read the
-resource or list occurrences to obtain durable data.
-
-In the Factorize dashboard, open **Events** to see event definitions and their
-subscriber counts. Select an Event to see its attached Triggers, match logic
-when configured, occurrence history, and subscriptions. The **Subscriptions** sidebar shows registration
-status and acknowledgment mode for your MCP connections in the current
-workspace. The subscriber count includes active registrations only; an active
-registration does not guarantee that the client can receive deliveries.
-
-## GitHub Triggers
+## GitHub
 Source: https://docs.factorize.sh/integrations/github
 
-Connect a GitHub installation, then attach a GitHub source Trigger to an Event.
-Choose the installation, repository, webhook event, action, and optional
-conditions in the Trigger configuration. Factorize verifies webhook signatures
-and deduplicates provider delivery IDs before validating and storing the Event
-occurrence.
+Install the Factorize GitHub App from **Integrations** and choose the repositories
+it can access. Owners grant access to the installation in client or API key
+permissions. Use `list_github_installations` to see connected installations and
+`get_api_reflection` to find the integration ID for proxy requests.
 
-Inspect safe delivery outcomes with `list_trigger_webhook_activity` and
-`list_webhook_deliveries`. Use [Event payload and condition guidance](https://docs.factorize.sh/integrations/events)
-for payload validation and [troubleshooting](https://docs.factorize.sh/troubleshooting/events) for
-rejected or missing deliveries.
-
-## ClickUp Triggers
+## ClickUp
 Source: https://docs.factorize.sh/integrations/clickup
 
-Connect ClickUp and attach a ClickUp source Trigger to an Event. Select the
-workspace resources and match rules in the browser editor. Matching signed
-webhook deliveries produce validated durable occurrences; duplicate delivery
-IDs are ignored.
-
-Inspect safe delivery outcomes with `list_trigger_webhook_activity` and
-`list_webhook_deliveries`. See [Event payloads and conditions](https://docs.factorize.sh/integrations/events)
-and [troubleshooting](https://docs.factorize.sh/troubleshooting/events).
+Connect ClickUp from **Integrations** and authorize the workspace you want to
+access. Owners can grant access to clients and API keys. Proxy requests use paths
+relative to the ClickUp API v2 and the permissions of the connected account.
 
 ## Integration access
 Source: https://docs.factorize.sh/integrations/oauth
 
-Integrations hold server-side credentials used to validate provider webhooks or
-make authorized API requests. Select only the integrations needed for your
-Triggers or MCP connection. Credentials are encrypted and never returned by
+Integrations hold server-side credentials used to make authorized API requests. Select only the integrations needed for your
+MCP connection or API key. Credentials are encrypted and never returned by
 Factorize APIs.
 
 Bearer API, GitHub, Linear, ClickUp, X, Fly.io, exe.dev, Amp, and Cloudflare REST API
-integrations have distinct setup flows. Cloudflare Tail is retired. Use the browser's Integrations page to connect or revoke
+integrations have distinct setup flows. Use the browser's Integrations page to connect or revoke
 credentials and to choose which MCP clients may access them.
 
-Choose **Delete** on a supported integration to preview its impact, then confirm.
-Deleting removes the connection from Factorize, not the provider. For Linear,
-Factorize removes its saved OAuth connection and webhook routing for that
-workspace. Affected Trigger sources, Event lookups, and client or workload
-access are listed before confirmation. A Trigger with no sources left is
-removed, but Event definitions, subscriptions, and recorded occurrences are
-kept. Reconnecting does not restore removed configuration or grants.
-
-
+Choose **Delete** on a supported integration to preview which clients and workloads lose access.
 ### Hetzner Cloud
 
 Add the project in **Integrations → Hetzner Cloud** with a Hetzner project
@@ -446,36 +321,10 @@ Source: https://docs.factorize.sh/troubleshooting/connection
 | --- | --- |
 | Browser consent fails or is cancelled | Sign in to the intended Factorize account, restart authorization from the client, and approve the requested scopes. |
 | The authorization link expired or was used | Start **Reconnect** in the MCP client and open its new authorization link. Keep approval in the same browser and Factorize account. If only the consent form expired, reload it and review the choices again. |
-| Saved permissions are missing from consent | Save the scopes in **Clients**, then start **Reconnect** from the MCP client. In Factorize, select the same existing connection. Available saved scopes are offered separately even when the client initially asks for fewer. The new token reports its scopes; an old access or refresh credential does not gain permissions. |
+| Saved permissions are missing from consent | Save the scopes in **Clients**, then start **Reconnect** from the MCP client. In Factorize, select the same existing connection. Available saved scopes are offered separately even when the client initially asks for fewer. Saved edits take effect on the active connection. |
 | Client never connects | Confirm `https://app.factorize.sh/mcp`, remote Streamable HTTP and OAuth support. Open the client's MCP status view and authenticate; see [connection guide](https://docs.factorize.sh/mcp/overview). |
 | `invalid_token` or access disappears | Reauthorize the client. A password reset or changing account security can invalidate delegated credentials. Browser sign-out alone does not revoke the client. |
-| `insufficient_scope` | Reconnect and grant `triggers:read` to discover Events and occurrences, or `triggers:write` to manage Events and Triggers. Add integration scopes only when needed. |
-| Provider input is not arriving | Check the saved integration and Trigger source configuration. For delivery diagnosis, see [Event troubleshooting](https://docs.factorize.sh/troubleshooting/events). |
-
-Revoking an MCP authorization affects access but does not delete stored Events,
-Triggers, or occurrences. Provider reconnection is separate and can be managed
-from the Integrations page.
-
-## Event and Trigger troubleshooting
-Source: https://docs.factorize.sh/troubleshooting/events
-
-## No occurrence was created
-
-1. Confirm that the Trigger is enabled and belongs to the intended Event.
-2. Inspect its source configuration and integration connection in the browser.
-3. For a webhook, inspect `list_trigger_webhook_activity` and
-   `list_webhook_deliveries` for signature, condition, routing, or duplicate
-   outcomes. These records omit secrets and raw payloads.
-4. Check that the Event's current payload schema accepts the resulting JSON.
-5. For manual firing, confirm the Trigger kind and reuse the original
-   idempotency key when retrying an uncertain request.
-
-## A subscriber missed a notification
-
-Notifications tell the client that an Event resource changed; they are not the
-stored payload. Read the Event resource or call `list_event_occurrences` to
-recover durable occurrences after reconnecting. Confirm the client has
-`triggers:read` and supports MCP resource subscriptions.
+| `insufficient_scope` | Edit the existing connection in Clients and save the required permission. |
 
 ## MCP tool reference
 Source: https://docs.factorize.sh/mcp/tools
@@ -490,146 +339,33 @@ its input and enforces the operation's required scope.
 
 | Tool | Description from MCP discovery |
 | --- | --- |
-| `acknowledge_events` | After durable completion or handoff, acknowledge exact original data.occurrenceId UUIDs on your opted-in subscription. Never pass a recovery wake ID or assume an ordered range. Ack successful work promptly; optional cooldown applies only when a new ID is acknowledged, not on retries. Keep client-local pacing and don't drop unfinished work. |
 | `append_payload_chunk` | Append a small generated UTF8/base64 chunk at the returned payload byte size. Identical retries are safe. |
 | `cancel_api_operation` | Cancel an HTTP operation. Upstream writes may already have taken effect. |
 | `check_hetzner_ssh` | Check SSH access for one owner-enrolled Hetzner Cloud server. Uses the pinned host identity and a Factorize-held credential. Proves fresh key authentication; no SSH channel, commands or remote output. |
 | `create_app` | Register a server-side app. Create client secrets separately in the browser. |
-| `create_event` | Create a durable Event that one or more Triggers can publish. |
 | `create_payload` | Reserve a temporary request body. Open browserUploadUrl to upload an existing file for that connection, or append/finalize generated text in chunks. Pass the finalized handle to request_api bodySource. |
-| `create_trigger` | Create an input Trigger attached to an Event. Credentials are never accepted or returned. |
-| `delete_event` | Permanently delete an Event, all its Triggers and input configurations, and its occurrence history. |
-| `delete_trigger` | Delete an input Trigger |
-| `disable_trigger` | Disable a trigger |
-| `enable_trigger` | Enable a trigger |
 | `fetch_payload` | Import unchanged file bytes from an authorized integration into a temporary request payload. |
 | `finalize_payload` | Finalize an immutable request payload; optional SHA256 verifies exact bytes. |
-| `fire_trigger` | Fire an enabled Trigger and persist an Event occurrence. Reuse idempotencyKey to make retries safe. |
 | `get_api_operation` | Poll a durable HTTP operation. Does not repeat the upstream request. |
 | `get_api_reflection` | Use this first to discover authorized integration APIs and request_api examples. Call request_api with the returned integration ID; no shell or raw credential is needed. Availability is not a credential health check. |
 | `get_app` | Read a registered app's non-secret metadata. |
-| `get_event` | Read an Event and its current payload schema revision. |
-| `get_event_processing_acknowledgments` | Read optional processing acknowledgment settings for your exact active MCP subscription. Off by default; independent of HTTP receipt and client-side throttling. |
 | `get_hetzner_ssh_public_key` | Get this authorized OAuth installation’s public SSH key. The owner must install it on existing servers; the private key is never returned. |
 | `get_ssh_public_key` | Get the public SSH key of this saved Factorize client. Install it on a server account to grant that key access. The private key is never returned. |
-| `get_trigger` | Get a Trigger, its parent Event, and input configuration |
-| `get_webhook_delivery` | Get a webhook delivery and its safe processing timeline. Secrets and payloads are never returned. |
 | `grant_vm_permissions` | Grant or replace Factorize permissions for an existing VM. Use explicit scopes within your effective access. Requires vms:edit. |
 | `import_attachment` | Import a user-attached ChatGPT file directly into temporary artifact storage. Returns a payload handle for request_api. Missing native download URLs require create_payload and its browserUploadUrl. |
 | `list_apps` | List the team's registered server-side apps. Requires apps:manage. |
-| `list_cloudflare_tail_integrations` | Legacy; historical installations only. List installed Cloudflare Tail integrations and reference counts. Signing secrets are never returned. |
-| `list_event_evaluations` | Read recent Event evaluation diagnostics and mapped input, without raw lookup responses. |
-| `list_event_occurrences` | Read durable Event occurrences in reverse recorded order, not UUID order. Reads do not acknowledge processing or define a task batch. |
-| `list_events` | List Events, their current payload schema revisions, and Trigger and occurrence counts. |
 | `list_exe_connections` | List safe metadata for saved exe.dev connections. API tokens are never returned. |
-| `list_github_installations` | List connected GitHub App installations, including the installation IDs needed by GitHub Trigger events. Credentials are never returned. |
-| `list_trigger_webhook_activity` | List matching, rejected, duplicate, and accepted webhook activity for a trigger |
-| `list_triggers` | List triggers and their parent Events |
+| `list_github_installations` | List connected GitHub App installations. Credentials are never returned. |
 | `list_vms` | List active Factorize permission grants for team VMs. Requires vms:read. |
-| `list_webhook_deliveries` | Search tenant-scoped webhook deliveries by provider, delivery ID, event, outcome, trigger, time range, or safe diagnostic text. Results are newest first and cursor paginated. |
 | `query_api_response` | Query a retained response without loading it into context. JSON supports bounded JMESPath fields/projections/filters, text uses line offsets, bytes uses byte offsets. Parsing is limited to 1 MiB; use byte ranges for larger bodies. |
 | `read_api_operation` | Read bounded incremental response bytes, including partial bytes after failure. Poll get_api_operation for status. |
 | `read_api_response` | Read a retained integration response chunk with the same authorization as the original request. |
-| `read_event_delivery_diagnostics` | Read separate safe HTTP and optional processing diagnostics for one original occurrence ID. A 2xx receipt is not acknowledgment. Does not return payloads or callback details or retry deliveries. |
-| `read_event_occurrences` | Read committed Event payloads by occurrenceId or by definitionId and an inclusive recorded-time since value. Follow nextCursor with the same definitionId and since. Read recovery wakes by original data.occurrenceId, not their fresh eventId. Reads do not consume history or acknowledge processing; handle out-of-order work by exact ID. |
 | `rename_mcp_client` | Set the display name of this OAuth connection in Authorized clients. |
-| `replay_unacknowledged_events` | Queue exact unresolved original occurrence IDs on your opted-in subscription, without duplicating business events or bypassing cooldown. Recovery wakes can have fresh event IDs; deduplicate by their original data.occurrenceId. |
 | `request_api` | Call an integration discovered by get_api_reflection. Use its integration ID and relative path; no VM, shell or credential is needed. Credentials stay in Factorize. OAuth requires proxy:use. Use read_api_response for retained response handles. |
 | `revoke_vm_permissions` | Revoke a VM's Factorize permissions. The VM keeps running. Requires vms:edit. |
 | `run_aws_script` | Run Python in the AWS-hosted MCP sandbox through an AWS connection whose owner granted this OAuth installation Use access. The customer role controls AWS API permissions; permitted writes can change resources and incur charges. Never assume a retry after timeout is safe. |
-| `set_event_processing_acknowledgments` | Opt in to processing acknowledgments for future occurrences on your exact MCP subscription. Turning off waives unresolved acknowledgments and clears cooldown; does not alter standard MCP subscription behavior. |
 | `ssh_exec` | Run one non-interactive SSH command. Supply a saved targetId or a hetznerServerId from the native Hetzner server list. For Hetzner, Factorize saves the Ed25519 host fingerprint after the first successful login and blocks changes. Set username to a non-root account with the client key installed (default: factorize-agent or the saved username). The server decides if this client's key is authorized. Each call opens a fresh command channel, possibly on a warm connection. Do not retry a timed-out command blindly. |
-| `test_trigger_webhook_conditions` | Evaluate conditions on supplied prepared webhook context. No authentication of the example, routing, live GitHub verification, or Trigger firing. |
 | `update_app` | Update redirect URLs, visibility, or enabled state for a registered app. |
-| `update_event` | Create a new Event payload schema revision; existing occurrences retain their original revision. |
-| `update_trigger` | Replace a Trigger's input configuration and Event parent. |
-
-## Events and occurrences
-
-`list_events` and `get_event` discover Event definitions and their payload
-schemas. `create_event` and `update_event` manage those definitions. Each Event
-may have multiple Triggers. An enabled Trigger publishes an occurrence only
-after validating the payload against the Event's current JSON schema.
-
-Subscribe to `factorize://events/{eventId}/occurrences` using MCP resource
-subscription support. After a resource-updated notification, read the resource
-to retrieve durable data. `list_event_occurrences` lets a reconnecting client
-recover stored records.
-
-MCP Events clients discover the stable `factorize.occurrence` type with
-`events/list` and subscribe using `arguments: { "event_id": "<uuid>" }`.
-Get the UUID from `create_event` or `list_events`; no plugin refresh is
-needed for new Event definitions after the one-time catalog refresh. Reuse the
-same name, arguments, and callback to renew or unsubscribe. Existing per-Event
-subscriptions keep their original names and continue receiving webhooks.
-Each notification includes the occurrence and definition IDs. Call
-`read_event_occurrences` with `occurrenceId` for the committed payload. For a
-wake without an ID, call it with the saved `definitionId` and a recent `since`
-time, and follow `nextCursor` with the same definition and time. Windowed reads
-use recorded time so recent arrivals with older source timestamps appear.
-Reads leave history intact.
-
-Use `read_event_delivery_diagnostics` with an exact `occurrenceId` to
-inspect outbound MCP webhook delivery. `no_delivery_records` means the
-occurrence exists but no delivery rows are recorded; a missing occurrence
-returns not found. Rows distinguish pending/sending, accepted, failed, and
-cancelled delivery. They show opaque subscription IDs, attempt counts, safe outcome codes, HTTP status,
-and timestamps, never payloads or callback details. Callback acceptance is
-not proof that a downstream task ran. This is separate from inbound webhook
-delivery tools and cannot retry an outbound message.
-
-
-`delete_event` permanently removes the Event, all attached Triggers and input
-configurations, and all stored occurrences.
-
-### Optional processing acknowledgments
-
-The standard MCP subscription request and HTTP delivery behavior are unchanged.
-HTTP 2xx means the callback accepted the wake, not that a task ran. Opt in for
-future occurrences on the exact subscription using
-`set_event_processing_acknowledgments` after subscribing. The setting is off
-by default. The same active OAuth grant with `triggers:read` can read it with
-`get_event_processing_acknowledgments`.
-
-- Acknowledge promptly **after** durable processing or handoff. Call
-  `acknowledge_events` with the exact `subscription_id` and successful original
-  `event_ids` from `data.occurrenceId`. Arrays accept 1–100 UUIDs. An ACK
-  reports newly processed, already processed, and not acknowledged IDs; do not
-  treat the last group as completed work.
-- A wake may arrive out of order or contain only part of the work. A recovery
-  webhook may use a fresh top-level `eventId`; read and deduplicate by the
-  unchanged original `data.occurrenceId`. UUIDs do not imply ordering or a
-  high-water mark. Do not assume a platform batch window, run cap, or check
-  cadence. Page durable history by its documented cursor and retain any work
-  you cannot complete; do not silently drop it.
-- To rate limit, pace in your client first. An optional `cooldown_seconds`
-  (1–3600) on an ACK with newly completed work pauses delivery only on that
-  subscription. Retrying the same ACK does not extend cooldown. Delayed
-  delivery remains durable and resumes when cooldown expires even without a
-  new event.
-- If the ACK timeout expires, Factorize sends bounded recovery wakes for that
-  original occurrence. Use `read_event_delivery_diagnostics` to distinguish HTTP
-  acceptance from awaiting ACK, processed, waived, cancelled, and exhausted.
-  `replay_unacknowledged_events` queues exact unresolved IDs on your active
-  opted-in subscription, subject to cooldown; it does not create business
-  occurrences or replay completed work.
-- Turning off waives unresolved acknowledgments, cancels unstarted recovery,
-  and clears subscription cooldown. Turning it on again applies only to
-  future occurrences. A reactivated subscription is a fresh generation and
-  starts with acknowledgments off.
-
-
-## Triggers
-
-A Trigger belongs to one Event and watches a schedule, signed webhook/provider
-input, or manual fire request. Duplicate deliveries are deduplicated. Reuse the
-same `idempotencyKey` after an uncertain manual fire. Webhook activity tools
-show safe processing outcomes without exposing secrets or raw payloads.
-
-`create_trigger` and `update_trigger` require a parent `eventId` and an
-explicit `sources` array of input configurations. For a manual-only Trigger,
-send `sources: [{ "kind": "manual" }]`. Read a Trigger before replacing its
-configuration.
 
 ## Integration APIs
 
@@ -655,7 +391,7 @@ reuse it for retries. Initial enrollment requires a running Machine with
     "app": "my-app",
     "requestKey": "my-app-workload-1"
   },
-  "permissions": { "scopes": ["triggers:read"] }
+  "permissions": { "scopes": ["integrations:read"] }
 }
 ```
 
@@ -696,46 +432,6 @@ Send the proof within 60 seconds and sign a fresh proof for every retry. MCP
 workloads need a transport that can set dynamic HTTP headers. The VM uses
 the scopes in its saved grant and refreshes its provider token before expiry.
 
-## Opt-in Event enrichment
-
-An Event can define an ordered `enrichment.extraDataUrls` list and one boolean
-JMESPath `rule`. A Trigger attached to it supplies an `inputMapping` from dotted
-paths in its evidence to common, scalar input keys. Usual Trigger prefilters
-run first. Each lookup uses a fixed integration and HTTP method. Its path is
-relative to that integration; Mustache variables can reference `input.name`
-or an earlier `lookups.step.field`. Path values are single safe segments and
-query values are escaped as data. Credentials come only from the authorized
-integration. Configure and edit an enriched Trigger using an OAuth grant with
-the explicit matching integration scopes, `proxy:use`, and `triggers:write`.
-
-The final rule sees the normalized `input` and `lookups`. No lookup response
-bodies are persisted, shown on the Event page, or delivered. Only mapped input
-becomes the occurrence payload; choose those fields deliberately. Diagnostics
-are available through `list_event_evaluations` or the authenticated
-`GET /api/v1/events/{eventId}/evaluations` endpoint. They include named step
-results, a safe failure reason, and mapped input, not raw provider responses.
-Missing inputs, failed lookups, revoked access, and interrupted attempts stop
-evaluation without retrying or creating an occurrence.
-
-## Events and Triggers
-Source: https://docs.factorize.sh/concepts
-
-A **team** owns Events, Triggers, integrations, and authorization settings.
-
-An **Event** is a named durable record with a versioned JSON payload schema. A
-matching Trigger creates an occurrence, which subscribers can read later. An
-Event may have multiple Triggers.
-
-A **Trigger** watches one input source: a schedule, signed webhook, provider
-notification, or explicit fire request. Matching and duplicate-delivery checks
-happen before Factorize validates and stores the Event occurrence. A Trigger
-publishes data; it does not launch an agent or create an execution.
-
-MCP clients discover Event definitions, subscribe to their occurrence resource,
-and receive a resource-updated notification after a new occurrence. They then
-read the resource to obtain durable data. Occurrences are also available through
-the authorized REST API, so a reconnecting client can recover stored data.
-
 ## REST API reference
 Source: https://docs.factorize.sh/api/reference
 
@@ -760,10 +456,10 @@ ownership and session version are rechecked on service calls.
 | --- | --- |
 | `team:read` | Read team settings |
 | `team:write` | Update team settings |
-| `triggers:read` | Discover Events, Triggers, and stored occurrences |
-| `triggers:write` | Manage Events and Triggers |
 | `integrations:read` | Read integration metadata and provider resources |
 | `integrations:write` | Manage integration connections |
+| `vms:read` | Read workload grants |
+| `vms:edit` | Manage workload grants |
 | `proxy:use` | Use authorized external integration APIs |
 | `apps:manage` | Manage registered applications |
 
@@ -771,13 +467,15 @@ Scopes are independent; write does not imply read. Integration-specific scopes
 are granted separately. Owner-only operations require an interactive browser
 session.
 
-Owners can edit the saved permissions for an existing MCP connection in
-Settings. Removals restrict access immediately; adding scopes requires fresh
-authorization and never increases a previously issued token's scope.
-Workspace permissions marked Default are preselected for new browser
-connections. They do not change existing grants. Reconnecting shows the
-saved selection and distinguishes newly requested permissions; the client
-must include all scopes it wants to retain or add when requesting step-up.
+Edit an MCP connection's permissions in **Clients**. Additions and removals
+apply as soon as you save, using the client's existing credential. When you
+create an API key, you can choose from the same workspace permissions and
+connected integrations. To call an integration through the proxy, select
+both `proxy:use` and the specific integration permission.
+
+Workspace defaults preselect permissions for new browser connections.
+Reconnecting shows the saved selection and distinguishes newly requested
+permissions when you need to replace a credential.
 
 ## OAuth clients
 
@@ -811,7 +509,7 @@ The definition is generated from the capability route declarations assembled by 
 npm run generate:openapi
 ```
 
-Commit `packages/docs/openapi.yaml` with the change. CI regenerates it and rejects a diff; parsed contract tests also require exact method/path equality with the executable catalog. Shared schemas and general API metadata live beside the catalog in `trigger-schemas.ts`, `trace-replay-schemas.ts`, and `api-document.json`.
+Commit `packages/docs/openapi.yaml` with the change. CI regenerates it and rejects a diff; parsed contract tests also require exact method/path equality with the executable catalog. Shared schemas and general API metadata live in the owning capability and in `api-document.json`.
 
 Run `npm run validate --workspace=factorize-docs` to verify the generated artifact, parsed operation contract, and Mintlify configuration before publishing.
 
@@ -839,7 +537,7 @@ Register provider applications for your deployment origin. Linear requires Issue
 
 ## Account authentication
 
-Factorize owns authentication in PostgreSQL. Create a native account at `/auth/signup` with an email address and a password of 12–200 characters. Emails are case-insensitive. Verify the email before signing in at `/auth/login`; email plus password are accepted. Linear is connected after sign-in from **Integrations**, only for Linear-backed triggers.
+Factorize owns authentication in PostgreSQL. Create a native account at `/auth/signup` with an email address and a password of 12–200 characters. Emails are case-insensitive. Verify the email before signing in at `/auth/login`; email plus password are accepted. Linear is connected after sign-in from **Integrations**, for authorized Linear API access.
 
 Postmark sends one-hour, single-use verification and password-reset links. `/auth/verify/request` resends verification; `/auth/password-reset` handles recovery. Links never appear in application responses or logs. Passwords use salted PBKDF2-SHA-256. **Change password** in the account menu requires the current password. Password reset, password change and sign-out invalidate existing sessions via membership session versions, including delegated API credentials.
 
@@ -906,7 +604,7 @@ using existing membership session versions.
 
 ### Existing account migration
 
-Apply `0008_native_accounts.sql` and `0009_remove_auth_usernames.sql` before deploying this code. They reject ambiguous legacy emails that differ only in case (reconcile those identities before retrying migration), preserve tenant IDs, memberships, triggers and encrypted Linear connections, and backfill explicit Linear organization-to-workspace mappings. Existing Linear-only users choose **Forgot password or previously signed in with Linear?**, receive a reset email at their existing address, and set a password. Email possession is required; signup cannot replace an existing account's credentials. Existing native users keep their passwords and may sign in by email; unverified accounts must verify first. A reset never promotes a member to owner. An account with multiple existing owner memberships currently opens the oldest workspace; no new workspace-switching UI is introduced.
+Apply `0008_native_accounts.sql` and `0009_remove_auth_usernames.sql` before deploying this code. They reject ambiguous legacy emails that differ only in case (reconcile those identities before retrying migration), preserve tenant IDs, memberships, and encrypted Linear connections, and backfill explicit Linear organization-to-workspace mappings. Existing Linear-only users choose **Forgot password or previously signed in with Linear?**, receive a reset email at their existing address, and set a password. Email possession is required; signup cannot replace an existing account's credentials. Existing native users keep their passwords and may sign in by email; unverified accounts must verify first. A reset never promotes a member to owner. An account with multiple existing owner memberships currently opens the oldest workspace; no new workspace-switching UI is introduced.
 
 Linear OAuth requires an authenticated owner, binds state to that user/workspace, stores the connection there, and never creates a Factorize session. A Linear organization already bound to another workspace cannot be claimed. Existing webhook routes resolve the explicit mapping. Do not delete that binding to work around an account-recovery problem.
 
@@ -943,27 +641,18 @@ connection rows are retained, and existing agent grants do not transfer.
 **Delete** removes Factorize's saved credentials; revoke the authorization on
 Cloudflare to remove it there too.
 
-Cloudflare Tail is retired. Old webhook endpoints return HTTP 410 and
-Factorize no longer delivers Tail events. Historical configuration and Event
-occurrences remain available for inspection or removal. The REST API integration
-does not add log streaming or log triggers.
 
 ## Configure Linear
 
-Use authorization-code OAuth and enable **Webhooks** on the OAuth application. Configure:
+Set the OAuth callback URL:
 
 | Setting | Value |
 | --- | --- |
 | Callback URL | `https://your-domain.example/auth/linear/callback` |
-| Webhook URL | `https://your-domain.example/webhooks/linear` |
-| Webhook events | **Issues** and **Issue labels** |
-| Webhook secret | Store as `LINEAR_WEBHOOK_SIGNING_SECRET` |
-
-After changing the webhook settings, re-authorize existing workspaces so Linear creates a fresh workspace subscription.
 
 ## Configure ClickUp
 
-Create a ClickUp OAuth application with the callback URL `https://your-domain.example/auth/clickup/callback`, then store its client ID and secret in `CLICKUP_CLIENT_ID` and `CLICKUP_CLIENT_SECRET`. Connecting ClickUp from Integrations registers the signed task webhook automatically. ClickUp events can filter a list by status, tag, assignee, or creator; all configured rules must match.
+Create a ClickUp OAuth application with the callback URL `https://your-domain.example/auth/clickup/callback`, then store its client ID and secret in `CLICKUP_CLIENT_ID` and `CLICKUP_CLIENT_SECRET`. Connect ClickUp from Integrations to enable authorized API requests.
 
 
 ## Configuration reference
@@ -972,7 +661,6 @@ Create a ClickUp OAuth application with the callback URL `https://your-domain.ex
 | --- | --- |
 | `LINEAR_CLIENT_ID` | Linear OAuth client ID |
 | `LINEAR_CLIENT_SECRET` | Linear OAuth client secret |
-| `LINEAR_WEBHOOK_SIGNING_SECRET` | Verifies Linear webhook signatures |
 | `CLICKUP_CLIENT_ID` | ClickUp OAuth client ID |
 | `CLICKUP_CLIENT_SECRET` | ClickUp OAuth client secret; ClickUp also uses a per-installation webhook secret stored encrypted by Factorize |
 | `CREDENTIAL_ENCRYPTION_KEY` | Base64-encoded 32-byte key for encrypted credentials |
@@ -989,10 +677,8 @@ Use the [deployment guide](https://docs.factorize.sh/self-hosting/deployment) an
 package-migration runbook for release and rollback procedures. Keep API
 migrations, generated OpenAPI, API client output, and static frontend aligned.
 
-The API Worker processes schedules and inbound provider webhooks. Monitor Worker
-errors, database connectivity, and provider delivery outcomes. Event occurrences
-are durable database records; MCP notifications prompt clients to read them and
-are not the persistence layer.
+The API Worker processes proxy operations and maintains temporary proxy data.
+Monitor Worker errors and database connectivity.
 
 Before a release, run the repository's documented local validation against an
 isolated database. Never point validation at production or a shared database.

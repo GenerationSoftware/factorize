@@ -17,28 +17,24 @@ Factorize publishes Event occurrences; subscribers decide what to do with them.
 
 - [Use a connected API](https://docs.factorize.sh/work/use-an-api): Discover an authorized integration and make a read-only test request.
 - [Give a VM access](https://docs.factorize.sh/work/vm-access): Grant and revoke isolated Factorize access for an existing workload.
-- [React to an Event](https://docs.factorize.sh/work/triggers): Publish a test occurrence, verify delivery, and configure real inputs when ready.
 
 ## Account integrations
 
 - [AWS](https://docs.factorize.sh/integrations/aws): Run AWS Code Mode through a dedicated IAM role without giving Factorize an AWS access key.
 
-## Event sources
+## Provider integrations
 
-- [Event payloads and conditions](https://docs.factorize.sh/integrations/events): Define payload schemas and filter provider Trigger inputs.
-- [GitHub Triggers](https://docs.factorize.sh/integrations/github): Configure GitHub webhook inputs that publish Event occurrences.
-- [ClickUp Triggers](https://docs.factorize.sh/integrations/clickup): Configure ClickUp webhook inputs that publish Event occurrences.
-- [Integration access](https://docs.factorize.sh/integrations/oauth): Connect external services used by Trigger inputs and MCP clients.
+- [GitHub](https://docs.factorize.sh/integrations/github): Connect a GitHub App installation for authorized API access.
+- [ClickUp](https://docs.factorize.sh/integrations/clickup): Connect a ClickUp workspace for authorized API access.
+- [Integration access](https://docs.factorize.sh/integrations/oauth): Connect external services used by MCP clients and API keys.
 
 ## Troubleshooting
 
 - [Connection problems](https://docs.factorize.sh/troubleshooting/connection): Recover MCP authorization, scopes, and integration access.
-- [Event and Trigger troubleshooting](https://docs.factorize.sh/troubleshooting/events): Diagnose rejected inputs, missing occurrences, and subscription updates.
 
 ## Reference
 
-- [MCP tool reference](https://docs.factorize.sh/mcp/tools): Event, Trigger, and integration operations available through MCP.
-- [Events and Triggers](https://docs.factorize.sh/concepts): Understand Factorize's durable event model.
+- [MCP tool reference](https://docs.factorize.sh/mcp/tools): Integration, app, and workload operations available through MCP.
 - [REST API reference](https://docs.factorize.sh/api/reference): How to use the generated API reference.
 - [Authentication and scopes](https://docs.factorize.sh/api/authentication): OAuth 2.1, device authorization, and access-token rules.
 - [OAuth discovery](https://docs.factorize.sh/api/discovery): Endpoints and metadata for OAuth-aware clients.

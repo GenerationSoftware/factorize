@@ -14,8 +14,8 @@ PostgreSQL database once. Tests clone that database and drop their own
 fixtures on cleanup. The browser job installs Chromium and shares one browser
 and one static app server per Playwright worker. The Worker runtime suite
 shares one Wrangler instance across its hosting and OAuth tests, with a
-separate tenant for each case. The OAuth suite exercises the first Event
-workflow through the public MCP and REST boundaries.
+separate tenant for each case. The OAuth suite exercises consent, token exchange, live client permission
+changes, and device authorization through the public Worker.
 
 The `Test and validate Workers` aggregate check keeps the existing
 required-check name and requires every job to pass. Pull-request runs cancel

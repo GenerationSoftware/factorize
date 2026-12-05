@@ -10,13 +10,8 @@ export async function mcpMissingScopes(env: Env, auth: OAuthProps, body: unknown
   if (jsonrpc !== "2.0" || !(typeof id === "string" || typeof id === "number")) return null;
   const name = method === "tools/call" ? params?.name : undefined;
   const uri = params?.uri;
-  const resourceRead = method === "resources/read" || method === "resources/subscribe";
-  const methodNeedsRead = method === "events/list" || method === "events/subscribe" || method === "events/unsubscribe" ||
-    (resourceRead && typeof uri === "string" && uri.startsWith("factorize://events/")) ||
-    (method === "subscriptions/listen" && Array.isArray(params?.notifications?.resourceSubscriptions) &&
-      params.notifications.resourceSubscriptions.some((item: unknown) => typeof item === "string" && item.startsWith("factorize://events/")));
-  const scope = typeof name === "string" ? requiredMcpToolScope(name) : methodNeedsRead ? "triggers:read" :
-    resourceRead && typeof uri === "string" && uri.startsWith("proxy://responses/") ? "proxy:use" : undefined;
+  const scope = typeof name === "string" ? requiredMcpToolScope(name) :
+    method === "resources/read" && typeof uri === "string" && uri.startsWith("proxy://responses/") ? "proxy:use" : undefined;
   const missing = scope && !auth.scopes.includes(scope) ? [scope] : null;
 
   // Only local Factorize integration policy may request additional OAuth

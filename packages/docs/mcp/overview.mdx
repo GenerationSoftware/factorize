@@ -17,8 +17,7 @@ existing credential, start Reconnect in your client and select that same
 connection in the Factorize consent page. You can approve its available saved
 permissions even when the client requests fewer at sign-in. The response lists
 the actual scopes issued. A client that separately narrows the token request
-or rejects the returned scopes may still need changes. Existing tokens never
-gain permissions.
+or rejects the returned scopes may still need changes. Permissions saved in **Clients** apply to the active connection.
 
 In [Factorize](https://app.factorize.sh), review access in **Clients**
 and approved services in **Integrations**. You can change or revoke client
@@ -26,8 +25,7 @@ access there. You do not need to paste a service credential into MCP.
 
 ## Built-in workflow skills
 
-Use `skills/list` to discover `use-an-api`, `grant-vm-access`, and
-`manage-triggers`. Use `skills/get` for the returned manifest, then read its
+Use `skills/list` to discover `use-an-api` and `grant-vm-access`. Use `skills/get` for the returned manifest, then read its
 advertised resource URI. Rediscover the catalog after an update rather than
 pinning an old versioned URI. Clients that do not expose these methods can
 follow the [same recipes](/quickstart) in this guide.

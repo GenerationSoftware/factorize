@@ -1,3 +1,4 @@
+import { ProxyService } from "../src/proxy/application/proxy-service";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
@@ -8,7 +9,6 @@ import { safeReturnTo } from "../src/auth/api/auth-api";
 import { signSession } from "../src/auth/application/session";
 import { AuthRepository } from "../src/auth/storage/auth-repository";
 import { IdentityRepository } from "../src/auth/storage/identity-repository";
-import { TriggersService } from "../src/triggers/application/triggers-service";
 import type { Env, OAuthProps } from "../src/types";
 
 vi.mock("cloudflare:workers", () => ({ WorkerEntrypoint: class {}, DurableObject: class {} }));
@@ -21,7 +21,7 @@ const env = { APP_ORIGIN: "https://app.test", SESSION_SIGNING_SECRET: "test-only
 const ctx = {} as ExecutionContext;
 const identity = { tenantId: "tenant-a", userId: "user-a", email: "owner@test.com", sessionVersion: 4 };
 const member = { ...identity, role: "owner" as const };
-const auth: OAuthProps = { ...identity, scopes: ["team:read", "triggers:read", "integrations:read", "team:write", "triggers:write", "integrations:write", "triggers:read", "triggers:write", "triggers:write", "triggers:write"], authMethod: "session" };
+const auth: OAuthProps = { ...identity, scopes: ["team:read","integrations:read","team:write","integrations:write"], authMethod: "session" };
 const openapi = parse(readFileSync(new URL("../../docs/openapi.yaml", import.meta.url), "utf8"));
 afterEach(() => { vi.mocked(env.DATABASE!.pool.query).mockReset().mockResolvedValue({ rows: [] } as never); vi.restoreAllMocks(); });
 
@@ -60,7 +60,7 @@ describe("public auth API and cookie security", () => {
   });
 
   it("keeps protected application operations authenticated and rejects undeclared public operations", async () => {
-    expect((await call("/api/v1/triggers")).status).toBe(401);
+    expect((await call("/api/v1/team")).status).toBe(401);
     expect((await call("/api/v1/auth/not-declared", {})).status).toBe(401);
     expect((await call("/api/v1/auth/login")).status).toBe(401);
   });
@@ -82,7 +82,7 @@ describe("public auth API and cookie security", () => {
 
   it("keeps malformed protected path encoding inside the JSON error boundary", async () => {
     const cookie = await signSession({ ...identity, exp: Math.floor(Date.now() / 1000) + 100 }, env.SESSION_SIGNING_SECRET);
-    const response = await call("/api/v1/triggers/%ZZ", undefined, { Cookie: "factorize_session=" + cookie });
+    const response = await call("/api/v1/apps/%ZZ", undefined, { Cookie: "factorize_session=" + cookie });
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: { code: "invalid_request" } });
   });
@@ -124,7 +124,7 @@ describe("public auth API and cookie security", () => {
     vi.spyOn(IdentityRepository.prototype, "member").mockResolvedValue(member);
     vi.mocked(env.DATABASE!.pool.query).mockResolvedValueOnce({ rows: [] } as never).mockResolvedValueOnce({ rows: [{ name: "Workspace A", has_password: true }] } as never);
     const response = await call("/api/v1/session", undefined, { Cookie: "factorize_session=" + cookie });
-    expect(await contract(response, "/api/v1/session", "GET")).toMatchObject({ authenticated: true, user: { id: identity.userId, email: identity.email }, team: { id: identity.tenantId, name: "Workspace A", role: "owner" }, hasPassword: true, capabilities: expect.arrayContaining(["triggers:read", "triggers:write"]) });
+    expect(await contract(response, "/api/v1/session", "GET")).toMatchObject({ authenticated: true, user: { id: identity.userId, email: identity.email }, team: { id: identity.tenantId, name: "Workspace A", role: "owner" }, hasPassword: true, capabilities: expect.arrayContaining(["team:read", "team:write"]) });
     const query = vi.mocked(env.DATABASE!.pool.query).mock.calls.at(-1)!;
     expect(query[1]).toEqual([identity.tenantId, identity.userId]);
   });
@@ -204,17 +204,17 @@ describe("public auth API and cookie security", () => {
   });
 
   it("enforces origin for cookie application mutations while preserving bearer clients", async () => {
-    const create = vi.spyOn(TriggersService.prototype, "createTrigger").mockResolvedValue({ id: "trigger" } as never);
-    const request = () => new Request(env.APP_ORIGIN + "/api/v1/triggers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "trigger", eventId: "20000000-0000-4000-8000-000000000001" }) });
+    const create = vi.spyOn(ProxyService.prototype, "requestApi").mockResolvedValue({ status: 200 } as never);
+    const request = () => new Request(env.APP_ORIGIN + "/api/v1/agent/requests", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ method: "GET", path: "/", integration: "20000000-0000-4000-8000-000000000001" }) });
     expect((await protectedApiFetch(request(), env, auth, ctx)).status).toBe(403);
     expect(create).not.toHaveBeenCalled();
-    expect((await protectedApiFetch(request(), env, { ...auth, authMethod: "access_token" }, ctx)).status).toBe(201);
+    expect((await protectedApiFetch(request(), env, { ...auth, authMethod: "access_token" }, ctx)).status).toBe(200);
   });
 });
 
 describe("safe interrupted-flow navigation", () => {
   it.each(["//evil.test", "https://evil.test", "/\\evil.test", "/device-evil", "/triggers/trigger-a/settings/extra", "/auth/logout", "/triggers\nLocation:evil", "/%2f%2fevil.test"])("rejects %s", value => expect(safeReturnTo(value)).toBe("/integrations"));
-  it.each(["/authorize?client_id=a&state=b", "/device?user_code=ABCD-EFGH", "/triggers/trigger-a/edit", "/triggers/trigger-a/settings?tab=prompt", "/workloads", "/workloads/test-id", "/settings/apps", "/settings/profile"])("preserves %s", value => expect(safeReturnTo(value)).toBe(value));
+  it.each(["/authorize?client_id=a&state=b", "/device?user_code=ABCD-EFGH", "/workloads", "/workloads/test-id", "/settings/apps", "/settings/profile"])("preserves %s", value => expect(safeReturnTo(value)).toBe(value));
 });
 
 describe("cookie-only consent and device API boundaries", () => {

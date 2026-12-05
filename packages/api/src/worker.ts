@@ -7,7 +7,7 @@ import { cloudflareCallback, cloudflareOAuthCallback } from "./integrations/prov
 
 import { googleSignInCallback } from "./auth/api/auth-api";
 import { googleCallbackPath } from "./auth/application/google-sign-in";
-import { AlarmCoordinator as BaseAlarmCoordinator } from "./runtime/alarm-coordinator";
+export { AlarmCoordinator } from "./runtime/alarm-coordinator";
 
 import { staticApp, securityHeaders } from "./runtime/static-app";
 
@@ -24,13 +24,6 @@ import { xOAuthCallback } from "./integrations/providers/x-oauth-callback";
 import { authenticateVmRequest, VM_GRANT_HEADER, VM_PROOF_HEADER } from "./vm-grants/application/vm-auth";
 
 const scopes = [...ACCESS_SCOPES, "apps:manage"];
-// Keep accepting grants issued by the pre-resource-scope protocol. New
-// consent screens and metadata advertise only the canonical scopes above.
-export class AlarmCoordinator extends BaseAlarmCoordinator {
-  protected override eventEnv(): Env {
-    return withOAuthProvider(this.env);
-  }
-}
 const backend = { async fetch(request: Request, env: Env, ctx: ExecutionContext) {
   if (new URL(request.url).hostname === "git.factorize.sh") return new Response("Not found", { status: 404 });
   if (new URL(request.url).pathname === cloudflareCallback) return cloudflareOAuthCallback(request, env);
@@ -62,8 +55,6 @@ const backend = { async fetch(request: Request, env: Env, ctx: ExecutionContext)
     if (!auth) return Response.json({ error: { code: "invalid_token" } }, {status: 401, headers: { "WWW-Authenticate": 'Bearer error="invalid_token"', "Cache-Control": "no-store" } });
     return protectedApiFetch(request, apiEnv, auth, ctx);
   }
-  const proxyOAuth = await proxyOAuthResponse(request, env, apiEnv, ctx);
-  if (proxyOAuth) return proxyOAuth;
   if (isBrowserAuthOperation(request.method, url.pathname)) return protectedApiFetch(request, apiEnv, null, ctx);
   if (url.pathname.startsWith("/api/v1") && !request.headers.has("Authorization")) {
     // Validate the browser cookie and its revocation here; the service performs the authoritative owner,
@@ -77,6 +68,8 @@ const backend = { async fetch(request: Request, env: Env, ctx: ExecutionContext)
     if (!auth) return Response.json({ error: { code: "invalid_token", message: "The access token is invalid, expired, or revoked." } }, { status: 401, headers: { "WWW-Authenticate": "Bearer error=\"invalid_token\"" } });
     return protectedApiFetch(request, apiEnv, auth, ctx);
   }
+  const proxyOAuth = await proxyOAuthResponse(request, env, apiEnv, ctx);
+  if (proxyOAuth) return proxyOAuth;
   return dispatchOAuth(request, env, ctx, oauth);
 } } satisfies ExportedHandler<Env>;
 

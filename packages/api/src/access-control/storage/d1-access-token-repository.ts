@@ -55,6 +55,14 @@ export class D1AccessTokenRepository {
       .bind(this.tenantId,id,Date.now()).first()) !== null;
   }
 
+  async activeScopes(id: string, userId: string, sessionVersion: number) {
+    const scopes = await this.db.prepare(`SELECT scopes FROM access_tokens t
+      WHERE (tenant_id,id,user_id,session_version)=(?1,?2,?3,?4)
+        AND revoked_at IS NULL AND expires_at>?5 AND ${authorizedOwner}`)
+      .bind(this.tenantId,id,userId,sessionVersion,Date.now()).first<string>("scopes");
+    return scopes === null ? null : JSON.parse(scopes) as string[];
+  }
+
   async revoke(id: string) {
     return (await this.db.prepare(`UPDATE access_tokens SET revoked_at=COALESCE(revoked_at,?3)
       WHERE tenant_id=?1 AND id=?2 RETURNING id`).bind(this.tenantId,id,Date.now()).first()) !== null;

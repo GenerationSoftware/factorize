@@ -157,6 +157,7 @@ test("Settings navigation keeps the Settings tab active and shares integration p
     return route.fulfill({ json: [native,current] });
   });
   await page.route("**/api/v1/apps", route => route.fulfill({ json: [] }));
+  await page.route("**/api/v1/app-connections", route => route.fulfill({ json: [] }));
   await page.route("**/api/v1/integrations", route => route.fulfill({ json: {
     exeConnections: [], ampConnections: [], cloudflareTail: { installations: [] }, linear: { organizationName: "Workspace" }, clickup: null,
   } }));
@@ -169,10 +170,10 @@ test("Settings navigation keeps the Settings tab active and shares integration p
   assert.equal(new URL(page.url()).pathname, "/settings/permissions");
   const dashboard = page.getByRole("navigation", { name: "Dashboard navigation" });
   const settings = page.getByRole("navigation", { name: "Settings", exact: true });
-  assert.deepEqual(await settings.getByRole("link").allTextContents(), ["Permissions", "Registered apps", "Integrations"]);
+  assert.deepEqual(await settings.getByRole("link").allTextContents(), ["Permissions", "Apps", "Integrations"]);
   assert.deepEqual(await dashboard.locator('[aria-current="page"]').allTextContents(), ["Settings"]);
   assert.deepEqual(await dashboard.locator(".border-factorize-500").allTextContents(), ["Settings"]);
-  await settings.getByRole("link", { name: "Registered apps", exact: true }).click();
+  await settings.getByRole("link", { name: "Apps", exact: true }).click();
   await page.getByText("No registered apps.").waitFor();
   assert.equal(new URL(page.url()).pathname, "/settings/apps");
   assert.deepEqual(await dashboard.locator('[aria-current="page"]').allTextContents(), ["Settings"]);
@@ -243,7 +244,7 @@ test("logout refreshes session identity and removes the account display", async 
   await page.route("**/api/v1/session", route => route.fulfill({ json: active ? {
     authenticated: true, user: { id: "owner-a", email: "owner@example.test" },
     team: { id: "workspace-a", name: "Workspace", role: "owner" },
-    capabilities: ["team:read", "triggers:read", "integrations:read"], expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    capabilities: ["team:read","integrations:read"], expiresAt: new Date(Date.now() + 3600_000).toISOString(),
   } : { authenticated: false } }));
   await page.route("**/api/v1/auth/logout", route => { active = false; return route.fulfill({ json: { ok: true } }); });
   await page.goto(origin + "/");
@@ -266,7 +267,7 @@ test("MCP onboarding preserves the attempt across account links and resumes auto
     return route.fulfill({ json: verified ? { ok: true, returnTo } : { ok: true, pending: true, clientName: "My MCP CLI" } });
   });
   await page.route("**/api/v1/auth/signup", route => { assert.deepEqual(route.request().postDataJSON(), { email: "new@example.test", username: "new-user", password: "long-test-password", connection }); return route.fulfill({ status: 202, json: { ok: true } }); });
-  await page.route("**/api/v1/oauth/consent/preview", route => route.fulfill({ json: { clientName: "My MCP CLI", scopes: ["team:read", "triggers:read", "integrations:read"], request: "signed", signature: "signature", expiresAt: new Date(Date.now() + 600000).toISOString() } }));
+  await page.route("**/api/v1/oauth/consent/preview", route => route.fulfill({ json: { clientName: "My MCP CLI", scopes: ["team:read","integrations:read"], request: "signed", signature: "signature", expiresAt: new Date(Date.now() + 600000).toISOString() } }));
   await page.route("**/api/v1/oauth/consent/decision", route => { grants++; assert.equal(route.request().postDataJSON().decision, "allow"); return route.fulfill({ json: { redirectTo: origin + "/completed?code=grant" } }); });
   await page.goto(origin + `/auth/login?connection=${connection}`);
   await page.getByRole("link", { name: "Create an account to connect your client" }).click();
@@ -326,6 +327,6 @@ test("profile edits username, reports conflicts, and retains the saved value on 
   await page.reload();
   assert.equal(await page.getByLabel("Username",{exact:true}).inputValue(),"updated-owner");
   await page.getByRole("navigation",{name:"Main navigation",exact:true}).getByRole("link",{name:"updated-owner",exact:true}).click();
-  await page.getByRole("heading",{name:"Recent work",exact:true}).waitFor();
+  await page.getByRole("heading",{name:"updated-owner",exact:true}).waitFor();
   await context.close();
 });

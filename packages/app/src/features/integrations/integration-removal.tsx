@@ -50,7 +50,7 @@ export function useIntegrationRemoval() {
         return;
       }
       setSelection(null);
-      await Promise.all(["settings", "providers", "editor", "triggers", "events", "event-subscriptions", "vm-grants"]
+      await Promise.all(["settings", "providers", "vm-grants"]
         .map(key => cache.invalidateQueries({ queryKey: [key] })));
       setNotice(`${target.name} deleted.`);
     },
@@ -88,22 +88,9 @@ export function useIntegrationRemoval() {
 }
 
 function RemovalImpact({ impact }: { impact: Preview }) {
-  const { sources, lookups, pausedEvents, clients, workloads } = impact;
+  const { clients, workloads } = impact;
   return <div className="space-y-3">
-    <p>Deleting this integration removes the connection from Factorize and makes the changes below. Provider data, Events, and their history are not deleted.</p>
-    {sources.length > 0 && <><h3 className="font-semibold">Trigger sources removed</h3><ul className="ml-5 list-disc">
-      {sources.map(source => <li key={source.id}>
-        {source.sourceName} in {source.triggerName} ({source.eventName}){source.deleteTrigger && " · Trigger removed if no sources remain"}
-      </li>)}
-    </ul></>}
-    {lookups.length > 0 && <><h3 className="font-semibold">Event lookups removed</h3><ul className="ml-5 list-disc">
-      {lookups.map(lookup => <li key={`${lookup.eventId}:${lookup.name}`}>
-        {lookup.name} in {lookup.eventName}{lookup.cascaded && " · Depends on a removed lookup"}
-      </li>)}
-    </ul></>}
-    {pausedEvents.length > 0 && <><h3 className="font-semibold">Events paused or left without active sources</h3><ul className="ml-5 list-disc">
-      {pausedEvents.map(event => <li key={event.id}>{event.name}</li>)}
-    </ul></>}
+    <p>Deleting this integration removes the connection from Factorize and makes the changes below. Data at the provider stays in place.</p>
     {clients.length > 0 && <><h3 className="font-semibold">Clients losing this integration’s access</h3><ul className="ml-5 list-disc">
       {clients.map(client => <li key={client.id}>{client.name}</li>)}
     </ul></>}

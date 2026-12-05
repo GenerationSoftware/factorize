@@ -63,7 +63,7 @@ export async function previewD1OAuth(db: D1Database, env: Env, session: Session,
     .bind(session.tenantId).all<{scope:string;enabled:number}>();
   const preferences = new Map(defaults.map(row=>[row.scope,row.enabled===1]));
   const selected = chosen ? allowed.filter(scope=>saved.includes(scope)) :
-    allowed.filter(scope=>preferences.get(permissionKey(scope)) ?? scope==="triggers:read");
+    allowed.filter(scope=>preferences.get(permissionKey(scope)) ?? scope==="team:read");
   const integrationLabels = await integrationConsentLabels(env, session.tenantId, allowed);
   const expires = Math.min(session.exp*1000,Date.now()+600_000,connection.expires_at.getTime());
   const nonce = crypto.randomUUID();

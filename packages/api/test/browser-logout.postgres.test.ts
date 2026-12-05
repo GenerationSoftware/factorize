@@ -59,10 +59,10 @@ describe.skipIf(!process.env.AUTH_TEST_DATABASE_URL)("browser-only sign-out", ()
       const { client_id } = await registration.json() as { client_id: string };
       const verifier = randomBytes(32).toString("base64url");
       const query = new URLSearchParams({
-        response_type: "code", client_id, redirect_uri: redirect, state: "fixture-state", scope: "triggers:read",
+        response_type: "code", client_id, redirect_uri: redirect, state: "fixture-state", scope: "integrations:read",
         code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", resource,
       }).toString();
-      await f.db.pool.query("INSERT INTO app.team_permission_defaults(tenant_id,permission,enabled) VALUES($1,'triggers:read',true)", [f.tenantId]);
+      await f.db.pool.query("INSERT INTO app.team_permission_defaults(tenant_id,permission,enabled) VALUES($1,'integrations:read',true)", [f.tenantId]);
       const previewResult = await json("/api/v1/oauth/consent/preview", { authorizationQuery: query }, browser);
       expect(previewResult.status).toBe(200);
       const { request, signature, selectedScopes: scopes } = await previewResult.json() as { request: string; signature: string; selectedScopes: string[] };
@@ -73,11 +73,11 @@ describe.skipIf(!process.env.AUTH_TEST_DATABASE_URL)("browser-only sign-out", ()
       const exchange = await form("/oauth/token", { grant_type: "authorization_code", client_id, code, redirect_uri: redirect, code_verifier: verifier, resource });
       expect(exchange.status).toBe(200);
       const tokens = await exchange.json() as { access_token: string; refresh_token: string };
-      const listTriggers = (token: string) => json("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_triggers", arguments: {} } }, {
+      const listConnections = (token: string) => json("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_exe_connections", arguments: {} } }, {
         Authorization: "Bearer " + token, Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25",
       });
       const expectWorking = async (token: string) => {
-        const response = await listTriggers(token);
+        const response = await listConnections(token);
         expect(response.status, await response.clone().text()).toBe(200);
         const text = await response.text();
         expect(JSON.parse(text.startsWith("{") ? text : text.split("\n").find(line => line.startsWith("data: "))!.slice(6))).toMatchObject({ result: { structuredContent: { items: [] } } });
@@ -99,7 +99,7 @@ describe.skipIf(!process.env.AUTH_TEST_DATABASE_URL)("browser-only sign-out", ()
       const revoke = await call("/api/v1/access/authorized-clients/" + client_id, "DELETE", { ...otherBrowser, Origin: origin });
       expect(revoke.status).toBe(200);
       expect(await revoke.json()).toEqual({ revoked: 1 });
-      expect((await listTriggers(updated.access_token)).status).toBe(401);
+      expect((await listConnections(updated.access_token)).status).toBe(401);
       const afterRevoke = await refresh(updated.refresh_token);
       expect(afterRevoke.status).toBe(400);
       expect(await afterRevoke.json()).toMatchObject({ error: "invalid_grant" });

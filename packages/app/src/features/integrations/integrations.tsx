@@ -18,7 +18,7 @@ import { defaultColumn } from "../access-control/permissions";
 import { Dialog } from "../../shared/dialog";
 import { useIntegrationRemoval } from "./integration-removal";
 
-type Kind = "linear" | "exe" | "amp" | "cloudflareTail" | "github";
+type Kind = "linear" | "exe" | "amp" | "github";
 export function Integrations() {
   useDisableCredentialAutofill();
   return <SettingsLayout title="Integrations"><IntegrationPoliciesProvider><IntegrationsContent /></IntegrationPoliciesProvider></SettingsLayout>;
@@ -39,7 +39,9 @@ function IntegrationsContent() {
   ];
   const open = (title: string, form: ReactNode) => setSetup({title, form});
   const data = status.data;
-  const count = (data?.linear ? 1 : 0) + (data?.clickup ? 1 : 0) + (github.data?.length ?? 0) + (data?.exeConnections.length ?? 0) + (data?.ampConnections.length ?? 0) + (data?.cloudflareTail.installations.length ?? 0) + fly.count + hetzner.count + bearer.count + x.count + cloudflare.count + aws.count;
+  const count = Number(Boolean(data?.linear)) + Number(Boolean(data?.clickup)) + (data?.exeConnections.length ?? 0)
+    + (data?.ampConnections.length ?? 0) + (github.data?.length ?? 0) + fly.count + hetzner.count
+    + bearer.count + x.count + cloudflare.count + aws.count;
   const pending = status.isPending || github.isPending || fly.pending || hetzner.pending || bearer.pending || x.pending || cloudflare.pending || aws.pending;
   const loadErrors = [...new Set([status.error, github.error, fly.loadError, hetzner.loadError, bearer.loadError,
     x.loadError, cloudflare.loadError, aws.loadError].flatMap(error => error ? [error.message] : []))];
@@ -55,14 +57,13 @@ function IntegrationsContent() {
         {data?.exeConnections.map(c => <IntegrationRow key={c.connectionId} kind="exe" credentialId={c.connectionId} name="exe.dev" detail={c.connectionId} actions={actions("exe", c.connectionId, `exe.dev · ${c.connectionId}`, () => open("Edit exe.dev integration", <IntegrationForm kind="exe" connectionId={c.connectionId} />))} />)}
         {data?.ampConnections.map(c => <IntegrationRow key={c.connectionId} kind="amp" credentialId={c.connectionId} name="Amp" detail={c.project} actions={actions("amp", c.connectionId, `Amp · ${c.project}`, () => open("Edit Amp integration", <IntegrationForm kind="amp" connectionId={c.connectionId} initialName={c.project} initialApiBaseUrl={c.apiBaseUrl} />))} />)}
         {fly.rows}{hetzner.rows}{bearer.rows}{x.rows}{cloudflare.rows}{aws.rows}
-        {data?.cloudflareTail.installations.map(c => <IntegrationRow key={c.integrationId} kind="tail" credentialId={c.integrationId} name="Cloudflare Tail" status="Retired" detail={`${c.name} · Referenced by ${c.referencedTriggerCount} ${c.referencedTriggerCount === 1 ? "trigger" : "triggers"}`} actions={actions("cloudflareTail", c.integrationId, `Cloudflare Tail · ${c.name}`)} />)}
       </tbody></Table></>}
       {removal.notice}
       {fly.feedback}{hetzner.feedback}{bearer.feedback}{x.feedback}{cloudflare.feedback}{aws.feedback}
     </section>
     <section aria-labelledby="available-integrations-heading" className="mt-10"><h2 id="available-integrations-heading" className="text-xl font-bold">Available integrations</h2><p className="mb-4 mt-1 text-sm text-slate-600 dark:text-slate-400">Choose a provider to connect or configure an integration.</p><ul aria-label="Available integration providers" className="overflow-hidden rounded-xl border border-stone-200 dark:border-slate-800">
       <ProviderTile kind="linear" name="Linear" description="Create and update issues." count={data ? (data.linear ? 1 : 0) : undefined} href="/auth/linear" />
-      <ProviderTile kind="clickup" name="ClickUp" description="Event workflows from tasks and lists." count={data ? (data.clickup ? 1 : 0) : undefined} href="/auth/clickup" />
+      <ProviderTile kind="clickup" name="ClickUp" description="Read and update tasks and lists." count={data ? (data.clickup ? 1 : 0) : undefined} href="/auth/clickup" />
       <ProviderTile kind="github" name="GitHub" description="Connect repositories and pull requests." count={github.data?.length} href="/auth/github/install" />
       <ProviderTile kind="exe" name="exe.dev" description="Connect an exe.dev API for client access." count={data?.exeConnections.length} onAdd={() => open("Add exe.dev integration", <IntegrationForm kind="exe" />)} />
       <ProviderTile kind="amp" name="Amp" description="Connect an Amp project API for client access." count={data?.ampConnections.length} onAdd={() => open("Add Amp integration", <IntegrationForm kind="amp" />)} />

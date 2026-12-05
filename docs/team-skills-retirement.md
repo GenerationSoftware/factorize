@@ -4,7 +4,7 @@ The release removes team Skills access and stops provisioning and syncing
 libraries. Migration `0103_remove_team_skills` disables new tenant backfills and
 removes retired scopes from existing grants and presets. Stored Skills, their
 cache, and Git history remain available for the later purge. MCP continues to
-publish the built-in `manage-triggers` guide.
+publish the built-in workflow guides.
 
 Once the retiring Worker is live, run the database purge using the release
 database connection. It drops the retired tables and Git credentials and

@@ -18,9 +18,8 @@
     "test:local": "node scripts/bootstrap-test.mjs --test",
     "check:backend": "npm run test:backend",
     "check:frontend": "npm run check --workspace=factorize-app",
-    "deploy": "npm run deploy:app && npm run deploy:tail-relay",
+    "deploy": "npm run deploy:app",
     "deploy:app": "npm run deploy --workspace=factorize",
-    "deploy:tail-relay": "npm run deploy --workspace=factorize-tail-relay",
     "generate:openapi": "npm run generate:openapi --workspace=factorize",
     "check:openapi": "npm run check:openapi --workspace=factorize",
     "dev:api": "npm run dev --workspace=factorize",
@@ -34,7 +33,6 @@
     "check:hosting": "node --test scripts/hosting-invariants.test.mjs scripts/deployment-gate.test.mjs scripts/verify-aws-issuer.test.mjs",
     "test:hosting-runtime": "node --test --test-name-pattern=hosting scripts/worker-runtime.test.mjs",
     "test:oauth-runtime": "node --test --test-name-pattern=OAuth scripts/worker-runtime.test.mjs",
-    "test:conditions-runtime": "node --test scripts/webhook-conditions-runtime.test.mjs",
     "generate:skills": "node scripts/generate-builtin-skills.mjs",
     "check:skills": "node scripts/generate-builtin-skills.mjs --check",
     "test:api": "node scripts/validation.mjs api",
@@ -59,6 +57,7 @@
     "bun@1.4.5": true
   },
   "devDependencies": {
-    "bun": "1.4.5"
+    "bun": "1.4.5",
+    "miniflare": "5.20260910.0-alpha"
   }
 }

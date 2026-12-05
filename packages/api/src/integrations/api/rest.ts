@@ -9,7 +9,7 @@ import { cloudflareStartResult, cloudflareStatus } from "../../integrations/prov
 import { exeConnection, integrationStatus, savedExe, savedAmp } from "./connection-contracts";
 import { accessToken } from "../../access-control/api/access-contracts";
 import { okResult } from "../../transport/rest/result-contracts";
-import { namedOption, providerOptions, githubInstallation, githubRepository, tailIntegration } from "../../integrations/api/editor-contracts";
+import { namedOption, providerOptions, githubInstallation, githubRepository } from "../../integrations/api/editor-contracts";
 
 import { z } from "zod";
 
@@ -176,25 +176,6 @@ export const integrationRoutes = [
       },
     },
     (service) => service.integrations.listGitHubInstallations(),
-  ),
-  route(
-    "GET",
-    "/api/v1/integrations/cloudflare-tail",
-    "integrations:read",
-    {
-      summary: "List Tail integrations",
-      responses: {
-        "200": {
-          description: "Integrations",
-          content: {
-            "application/json": {
-              schema: jsonSchema(z.array(tailIntegration), "output"),
-            },
-          },
-        },
-      },
-    },
-    (service) => service.integrations.listTailIntegrations(),
   ),
   route(
     "GET",
@@ -369,17 +350,6 @@ export const integrationRoutes = [
     },
     (service, { params }) =>
       service.integrations.removeIntegration("amp", params.connectionId),
-  ),
-  route(
-    "DELETE",
-    "/api/v1/integrations/cloudflare-tail/{integrationId}",
-    "integrations:write",
-    {
-      summary: "Remove a Tail integration",
-      responses: { "200": { description: "Removed" } },
-    },
-    (service, { params }) =>
-      service.integrations.removeTailIntegration(params.integrationId),
   ),
   route(
     "GET",

@@ -5,8 +5,6 @@ export const tabClasses=(active:boolean)=>`inline-flex min-h-12 shrink-0 items-c
 const tabs = [
   ["/clients", "users", "Clients"],
   ["/workloads", "key", "Workloads"],
-  ["/apps", "integrations", "Apps"],
-  ["/events", "integrations", "Events"],
   ["/settings/permissions", "settings", "Settings"],
 ] as const;
 

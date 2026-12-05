@@ -9,8 +9,6 @@ import {
 import { messageOf } from "../auth/session";
 import { ClientPermissions, type AuthorizedClient } from "./client-permissions";
 import { clientsQuery } from "./queries";
-import { EventSubscriptions } from "../events/subscriptions-table";
-import { subscriptionsQuery } from "../events/queries";
 
 function RenameConnection({ client }: { client: AuthorizedClient }) {
   const cache = useQueryClient();
@@ -55,10 +53,7 @@ function RevokeConnection({ client }: { client: AuthorizedClient }) {
       const { error } = await api.DELETE("/api/v1/access/authorizations/{grantId}", { params: { path: { grantId: client.grantId } } });
       if (error) throw new Error(messageOf(error));
     },
-    onSuccess: () => Promise.all([
-      cache.invalidateQueries({ queryKey: clientsQuery.queryKey }),
-      cache.invalidateQueries({ queryKey: subscriptionsQuery.queryKey }),
-    ]),
+    onSuccess: () => cache.invalidateQueries({ queryKey: clientsQuery.queryKey }),
   });
   return <>
     <Button disabled={revoke.isPending} onClick={() => {
@@ -112,11 +107,9 @@ export function ClientPage() {
         <div><dt className="font-semibold">Authorized</dt><dd><ConnectionDate value={client.authorizationDate} /></dd></div>
         <div><dt className="font-semibold">Expires</dt><dd><ConnectionDate value={client.expiresAt} /></dd></div>
       </dl>
-      {!!client.pendingScopes?.length && <p className="mb-4" role="status">Some saved permissions are not active. Start Reconnect in your MCP client and choose this existing connection. Factorize will show available saved permissions for you to confirm, even if the client asked for fewer.</p>}
       <div className="mb-4 flex flex-wrap gap-2">
         <Button onClick={() => setEditing(true)}>Edit permissions</Button><RenameConnection client={client} /><RevokeConnection client={client} />
       </div>
-      <section><h2 className="mb-3">Subscriptions</h2><EventSubscriptions grantId={client.grantId} /></section>
     </>}
     {editing && client && <ClientPermissions client={client} close={() => setEditing(false)} />}
   </Page>;

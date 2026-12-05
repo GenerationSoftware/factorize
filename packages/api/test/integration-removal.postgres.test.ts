@@ -3,8 +3,6 @@ import { integrationRemovalPreview } from "../src/integrations/api/integration-r
 import { protectedApiFetch } from "../src/protected-api";
 import { ConnectionRepository } from "../src/credentials/storage/connection-repository";
 import { CredentialRepository } from "../src/credentials/storage/credential-repository";
-import { EventDefinitionRepository } from "../src/events/storage/event-definition-repository";
-import { EventMatchRepository } from "../src/events/storage/event-match-repository";
 import { mcpRequest } from "./helpers/mcp-request";
 import { loadingFixture } from "./helpers/loading-fixture";
 
@@ -19,7 +17,7 @@ function rpc(f: Fixture, path: string, body?: object, method = "POST") {
 }
 const paths = { preview:"/api/v1/integrations/removal/preview", confirm:"/api/v1/integrations/removal/confirm" };
 
-it.skipIf(!url)("removes a standalone exe.dev credential without treating its registration as a Trigger",async()=>{
+it.skipIf(!url)("removes a standalone exe.dev credential without touching sibling credentials",async()=>{
   const f = await loadingFixture(url!);
   try {
     const id=crypto.randomUUID(), other=crypto.randomUUID();
@@ -30,7 +28,7 @@ it.skipIf(!url)("removes a standalone exe.dev credential without treating its re
     expect(registration.id).toBeTruthy();
     const preview=await rpc(f,paths.preview,{kind:"exe",id});
     expect(preview.status,await preview.clone().text()).toBe(200);
-    expect(await preview.json()).toMatchObject({needsConfirmation:false,sources:[],lookups:[]});
+    expect(await preview.json()).toMatchObject({needsConfirmation:false,clients:[],workloads:[]});
     expect(await repo.get(`exe:${id}`)).not.toBeNull();
     const removed=await rpc(f,`/api/v1/integrations/exe/${id}`,undefined,"DELETE");
     expect(removed.status,await removed.clone().text()).toBe(200);
@@ -44,56 +42,6 @@ it.skipIf(!url)("removes a standalone exe.dev credential without treating its re
       oauthExpiresAt:Date.now()/1000+300,explicitIntegrationScopes:true,scopes:["proxy:use",`integration:${registration.id}:1`]});
     const reflected=(await read("tools/call",{name:"get_api_reflection",arguments:{}})).message.result.structuredContent;
     expect(reflected.integrations.find((value:{id:string})=>value.id===replacement.id).access).toBe("requestable");
-  } finally { await f.cleanup(); }
-});
-
-it.skipIf(!url)("requires the current impact and explicit owner confirmation, preserving Event history and sibling resources",async()=>{
-  const f=await loadingFixture(url!);
-  try {
-    const kept=await f.seedEventTrigger();
-    const prior=await new EventMatchRepository(f.db).match({tenantId:f.tenantId,triggerId:kept.triggerId,triggerRevision:1,sourceIdentity:"manual:fixture",deduplicationKey:"previous",evidence:{kept:true},decision:"matched"});
-    const id=Number.parseInt(crypto.randomUUID().slice(0,8),16).toString(), sibling=String(Number(id)+1);
-    await f.db.pool.query("INSERT INTO app.github_installations(tenant_id,installation_id,account_login,account_type,state) VALUES($1,$2,'fixture-removal','Organization','active'),($1,$3,'sibling','Organization','active')",[f.tenantId,id,sibling]);
-    const registry=(await f.db.pool.query<{id:string}>("SELECT id FROM app.agent_integrations WHERE tenant_id=$1 AND kind='github' AND credential_id=$2",[f.tenantId,id])).rows[0]!.id;
-    const otherRegistry=(await f.db.pool.query<{id:string}>("SELECT id FROM app.agent_integrations WHERE tenant_id=$1 AND kind='github' AND credential_id=$2",[f.tenantId,sibling])).rows[0]!.id;
-    const directory=new EventDefinitionRepository(f.db,f.tenantId);
-    await directory.update(kept.definitionId,{name:"fixture-event",enrichment:{rule:"lookups.chain.ok",extraDataUrls:[
-      {name:"selected",integration:registry,method:"GET",path:"/fixture"},
-      {name:"chain",integration:otherRegistry,method:"GET",path:"/fixture?value={{lookups.selected.id}}"},
-      {name:"independent",integration:otherRegistry,method:"GET",path:"/fixture"},
-    ]}},1);
-    const affectedSource=crypto.randomUUID(), laterSource=crypto.randomUUID(), unrelatedSource=crypto.randomUUID(), subscriptionId="sub_"+"a".repeat(64);
-    const target={kind:"github",id};
-    const source = (sourceId:string,installationId:string) => f.db.pool.query(`INSERT INTO app.events(tenant_id,id,trigger_id,kind,slug,position,config)
-      VALUES($1,$2::uuid,$3,'webhook',$2::uuid::text,9,$4)`,[f.tenantId,sourceId,kept.triggerId,JSON.stringify({provider:"github",installationId:Number(installationId),repositoryId:1,event:"check_suite",action:"completed"})]);
-    await source(affectedSource,id);
-    await source(unrelatedSource,sibling);
-    await f.db.pool.query(`INSERT INTO app.mcp_event_subscriptions
-      (tenant_id,id,user_id,session_version,grant_id,client_id,definition_id,arguments,callback_url,encrypted_secret,secret_fingerprint,verified_at,generation,status,expires_at)
-      VALUES($1,$2,$3,1,'fixture-grant','fixture-client',$4,'{}','https://example.com/fixture','fixture','fixture',now(),$5,'active',now()+interval '5 minutes')`,
-      [f.tenantId,subscriptionId,f.userId,kept.definitionId,crypto.randomUUID()]);
-    const preview=async()=>{
-      const r=await rpc(f,paths.preview,target);
-      expect(r.status,await r.clone().text()).toBe(200);
-      return r.json() as Promise<{fingerprint:string}>;
-    };
-    const first=await preview();
-    expect(first).toMatchObject({needsConfirmation:true,sources:[{id:affectedSource,triggerId:kept.triggerId,deleteTrigger:false}],lookups:[{name:"selected",cascaded:false},{name:"chain",cascaded:true}],pausedEvents:[{id:kept.definitionId}]});
-    expect((await rpc(f,paths.confirm,{...target,fingerprint:first.fingerprint,confirmImpact:false})).status).toBe(409);
-    expect((await rpc(f,`/api/v1/providers/github/installations/${id}`,undefined,"DELETE")).status).toBe(409);
-    await source(laterSource,id); // Impact changed while the dialog was open.
-    expect((await rpc(f,paths.confirm,{...target,fingerprint:first.fingerprint,confirmImpact:true})).status).toBe(409);
-    expect((await f.db.pool.query("SELECT id FROM app.events WHERE id IN ($1,$2)",[affectedSource,laterSource])).rowCount).toBe(2);
-    const latest=await preview();
-    const removed=await rpc(f,paths.confirm,{...target,fingerprint:latest.fingerprint,confirmImpact:true});
-    expect(removed.status,await removed.clone().text()).toBe(200);
-    expect((await f.db.pool.query("SELECT id FROM app.events WHERE id IN ($1,$2)",[affectedSource,laterSource])).rowCount).toBe(0);
-    expect((await f.db.pool.query("SELECT id FROM app.triggers WHERE id=$1",[kept.triggerId])).rowCount).toBe(1);
-    expect((await f.db.pool.query("SELECT id FROM app.events WHERE tenant_id=$1 AND id=$2",[f.tenantId,unrelatedSource])).rowCount).toBe(1);
-    expect((await f.db.pool.query("SELECT id FROM app.mcp_event_subscriptions WHERE tenant_id=$1 AND id=$2",[f.tenantId,subscriptionId])).rowCount).toBe(1);
-    expect((await directory.occurrences(kept.definitionId))?.items[0].id).toBe(prior.occurrence!.id);
-    expect(await directory.get(kept.definitionId)).toMatchObject({enrichmentPauseReason:"integration_removed",enrichment:{rule:"lookups.chain.ok",extraDataUrls:[{name:"independent"}]}});
-    expect((await f.db.pool.query("SELECT id FROM app.agent_integrations WHERE tenant_id=$1 AND id=$2",[f.tenantId,otherRegistry])).rowCount).toBe(1);
   } finally { await f.cleanup(); }
 });
 
@@ -124,7 +72,7 @@ it.skipIf(!url)("retains a receipt-backed tombstone without inheriting old impli
   } finally { await f.cleanup(); }
 });
 
-it.skipIf(!url)("deletes the native Linear connection, webhook routing and access without deleting Event history", async () => {
+it.skipIf(!url)("deletes the native Linear connection, workspace mapping and client access", async () => {
   const f = await loadingFixture(url!);
   const organizationId = crypto.randomUUID(), otherOrganizationId = crypto.randomUUID();
   const connection = { accessToken: "local-access", refreshToken: "local-refresh", organizationId };
@@ -145,32 +93,12 @@ it.skipIf(!url)("deletes the native Linear connection, webhook routing and acces
     const scope = `integration:${registration.id}:${registration.epoch}`;
     await f.db.pool.query(`INSERT INTO app.agent_identities(tenant_id,kind,subject,user_id,session_version,scope_overrides)
       VALUES($1,'oauth','linear-test-client',$2,1,$3::text[])`, [f.tenantId, f.userId, [scope]]);
-    const retained = await f.seedEventTrigger();
-    const sibling = await f.seedEventTrigger(f.otherTenant);
-    const directory = new EventDefinitionRepository(f.db, f.tenantId);
-    const sole = (await directory.create({ name: "linear-only" }))!;
-    const soleTrigger = crypto.randomUUID();
-    await f.db.pool.query("INSERT INTO app.triggers(tenant_id,id,event_definition_id,name,slug) VALUES($1,$2,$3,'Only Linear','only-linear')", [f.tenantId, soleTrigger, sole.id]);
-    const prior = await new EventMatchRepository(f.db).match({ tenantId:f.tenantId, triggerId:retained.triggerId, triggerRevision:1, sourceIdentity:"manual:retained", deduplicationKey:"linear-history", evidence:{keep:true}, decision:"matched" });
-    const retainedSource = crypto.randomUUID(), soleSource = crypto.randomUUID(), siblingSource = crypto.randomUUID();
-    for (const [tenant, trigger, id] of [[f.tenantId, retained.triggerId, retainedSource], [f.tenantId, soleTrigger, soleSource], [f.otherTenant, sibling.triggerId, siblingSource]]) {
-      await f.db.pool.query(`INSERT INTO app.events(tenant_id,id,trigger_id,kind,slug,position,config)
-        VALUES($1,$2,$3,'webhook','linear-issues',5,'{"provider":"linear","projectId":"project","matchRules":[{"type":"status","targetId":"done"}]}')`, [tenant, id, trigger]);
-    }
-    await directory.update(retained.definitionId, { name:"linear-and-manual", enrichment:{rule:"lookups.linearIssue.ok",extraDataUrls:[
-      {name:"linearIssue",integration:registration.id,method:"POST",path:"/graphql"},
-    ]}}, 1);
     expect((await rpc(f, paths.preview, { kind: "linear", id: "different" })).status).toBe(404);
     const first = await preview();
     expect(first).toMatchObject({
       needsConfirmation: true,
-      sources: expect.arrayContaining([{id:retainedSource,triggerId:retained.triggerId,triggerName:"Fixture trigger",eventId:retained.definitionId,eventName:"linear-and-manual",sourceName:"linear-issues",deleteTrigger:false},
-        expect.objectContaining({id:soleSource,deleteTrigger:true})]),
-      pausedEvents: expect.arrayContaining([expect.objectContaining({id:sole.id}),expect.objectContaining({id:retained.definitionId})]),
-      lookups: [expect.objectContaining({name:"linearIssue",cascaded:false})],
       clients: [expect.objectContaining({id:"linear-test-client"})],
     });
-    expect(first.sources).toHaveLength(2);
     expect(await repository.get("linear")).not.toBeNull();
     expect((await rpc(f, paths.confirm, {...target, fingerprint:first.fingerprint, confirmImpact:false})).status).toBe(409);
     // A reconnect replaces the credential and invalidates an open delete dialog.
@@ -184,13 +112,6 @@ it.skipIf(!url)("deletes the native Linear connection, webhook routing and acces
     expect(await otherRepository.get("linear")).not.toBeNull();
     expect((await f.db.pool.query("SELECT organization_id FROM app.linear_workspaces WHERE organization_id=ANY($1::uuid[])", [[organizationId,otherOrganizationId]])).rows)
       .toEqual([{organization_id:otherOrganizationId}]);
-    expect((await f.db.pool.query("SELECT id FROM app.events WHERE id IN ($1,$2,$3)", [retainedSource,soleSource,siblingSource])).rows)
-      .toEqual([{id:siblingSource}]);
-    expect((await f.db.pool.query("SELECT id FROM app.triggers WHERE id IN ($1,$2)", [retained.triggerId,soleTrigger])).rows)
-      .toEqual([{id:retained.triggerId}]);
-    expect(await directory.get(sole.id)).not.toBeNull();
-    expect(await directory.get(retained.definitionId)).toMatchObject({enrichmentPauseReason:"integration_removed",enrichment:{rule:"lookups.linearIssue.ok",extraDataUrls:[]}});
-    expect((await directory.occurrences(retained.definitionId))?.items[0].id).toBe(prior.occurrence!.id);
     expect((await f.db.pool.query("SELECT scope_overrides FROM app.agent_identities WHERE tenant_id=$1 AND subject='linear-test-client'", [f.tenantId])).rows[0])
       .toEqual({scope_overrides:[]});
     expect((await rpc(f, paths.preview, target)).status).toBe(404);
@@ -205,16 +126,16 @@ it.skipIf(!url)("uses the shared preview and confirm workflow for every existing
     const repository = new ConnectionRepository(f.db, f.tenantId, f.env.CREDENTIAL_ENCRYPTION_KEY);
     const bearer = new CredentialRepository(f.db, f.tenantId, f.env.CREDENTIAL_ENCRYPTION_KEY);
     const db = f.db.pool;
-    const exe = crypto.randomUUID(), amp = crypto.randomUUID(), tail = crypto.randomUUID();
+    const exe = crypto.randomUUID(), amp = crypto.randomUUID();
     const cloudflare = crypto.randomUUID(), bearerId = crypto.randomUUID();
     const github = String(Number.parseInt(crypto.randomUUID().slice(0,8),16));
-    for (const key of [`exe:${exe}`, `amp:${amp}`, `cloudflare-tail:${tail}`]) await repository.put(key, {fixture:true});
+    for (const key of [`exe:${exe}`, `amp:${amp}`]) await repository.put(key, {fixture:true});
     await db.query("INSERT INTO app.github_installations(tenant_id,installation_id,account_login,account_type,state) VALUES($1,$2,'fixture','Organization','active')", [f.tenantId, github]);
     await db.query("INSERT INTO app.fly_connections(tenant_id,organization_slug,organization_name,encrypted_token) VALUES($1,'fixture','Fixture','fixture')", [f.tenantId]);
     await db.query("INSERT INTO app.cloudflare_connections(tenant_id,id,account_name,encrypted_credentials) VALUES($1,$2,'Fixture','fixture')", [f.tenantId, cloudflare]);
     await bearer.write({id:bearerId, kind:"bearer", name:"Fixture", origin:"https://fixture.test", description:null, expectedRevision:0, idempotencyKey:crypto.randomUUID(), operation:"upsert", managedSecret:"local-only"});
     const targets = [
-      {kind:"exe", id:exe}, {kind:"amp", id:amp}, {kind:"cloudflareTail", id:tail},
+      {kind:"exe", id:exe}, {kind:"amp", id:amp},
       {kind:"github", id:github}, {kind:"fly", id:"fly"}, {kind:"cloudflare", id:cloudflare}, {kind:"bearer", id:bearerId},
     ];
     const noProviderRequest = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Removing integrations must not call providers"));
@@ -231,7 +152,7 @@ it.skipIf(!url)("uses the shared preview and confirm workflow for every existing
       }
       expect(noProviderRequest).not.toHaveBeenCalled();
     } finally { noProviderRequest.mockRestore(); }
-    expect(await repository.all(["exe:", "amp:", "cloudflare-tail:"])).toEqual(new Map());
+    expect(await repository.all(["exe:", "amp:"])).toEqual(new Map());
     expect((await db.query("SELECT 1 FROM app.github_installations WHERE tenant_id=$1", [f.tenantId])).rowCount).toBe(0);
     expect((await db.query("SELECT 1 FROM app.fly_connections WHERE tenant_id=$1", [f.tenantId])).rowCount).toBe(0);
     expect((await db.query("SELECT encrypted_credentials FROM app.cloudflare_connections WHERE tenant_id=$1 AND id=$2", [f.tenantId, cloudflare])).rows)

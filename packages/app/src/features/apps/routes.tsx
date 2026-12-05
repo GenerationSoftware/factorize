@@ -11,12 +11,10 @@ export function appRoutes(root: AnyRootRoute) {
     createRoute({ getParentRoute: () => root, path: "/app-consent", beforeLoad,
       validateSearch: (search: Record<string, unknown>) => ({ request: typeof search.request === "string" ? search.request : undefined }),
       component: lazyRouteComponent(() => import("./consent"), "AppConsentPage") }),
-    createRoute({ getParentRoute: () => root, path: "/apps", beforeLoad,
-      component: lazyRouteComponent(() => import("./index"), "ConnectedAppsPage") }),
-    createRoute({ getParentRoute: () => root, path: "/apps/registered", beforeLoad: ({ location }) => {
+    ...(["/apps", "/apps/registered"] as const).map(path => createRoute({ getParentRoute: () => root, path, beforeLoad: ({ location }) => {
       throw redirect({ to: "/settings/apps", search: location.search, hash: location.hash, replace: true });
-    } }),
+    } })),
     createRoute({ getParentRoute: () => root, path: "/settings/apps", beforeLoad,
-      component: lazyRouteComponent(() => import("./index"), "RegisteredAppsPage") }),
+      component: lazyRouteComponent(() => import("./index"), "AppsSettingsPage") }),
   ];
 }

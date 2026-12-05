@@ -86,9 +86,9 @@ export function ConsentScreen() {
             </option>)}
           </Select>
         </Label>}
-        <p className="text-sm">Only connections with this exact compatible client and callback are listed. Reconnect only the installation you started from. A successful reconnect replaces its credential and keeps its subscriptions. When in doubt, create a separate connection.</p>
+        <p className="text-sm">Only connections with this exact compatible client and callback are listed. Reconnect only the installation you started from. A successful reconnect replaces its credential. When in doubt, create a separate connection.</p>
       </fieldset>}
-      {!needsTarget && <><p>{data.reconnect ? "Review your saved choices and select the permissions to grant to the new token. Existing tokens won’t gain permissions." : "Select the workspace permissions to grant to this client."} Write does not imply read. Trigger writes can cause future schedule or webhook processing.</p>
+      {!needsTarget && <><p>{data.reconnect ? "Review your saved choices and select the permissions for the replacement connection credential." : "Select the workspace permissions to grant to this client."} Write does not imply read. Trigger writes can cause future schedule or webhook processing.</p>
       {!!data.unavailableSavedScopes?.length && <p role="status">These saved permissions are not available in this request and will not be in the new token: {data.unavailableSavedScopes.join(", ")}. Your saved choices are unchanged. Check whether the integration is still connected and available.</p>}
       <fieldset disabled={decision.isPending || decision.isSuccess || decision.isError}>
         <legend>Permissions</legend>

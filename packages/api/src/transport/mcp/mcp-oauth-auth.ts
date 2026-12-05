@@ -6,7 +6,6 @@ import { normalizeScopes } from "../../access-control/domain/scopes";
 import { applyConnectionScopes, type ConnectionScopePolicy } from "../../access-control/application/oauth-connection-settings";
 import { databaseFor, type DatabaseClient } from "../../postgres/database";
 import { lockOAuthPolicy } from "../../access-control/application/oauth-reconnect";
-import { lockMcpEventGrant } from "../../subscriptions/storage/mcp-event-outbox";
 import { getOAuthInstallation, installationScopes, type OAuthInstallation } from "../../access-control/application/oauth-installations";
 import type { Env, OAuthProps } from "../../types";
 
@@ -27,7 +26,7 @@ export function mcpOAuthChallenge(env: Env, reason?: Rejection, scopes?: readonl
 type GrantIdentity = Pick<OAuthProps, "tenantId" | "userId" | "sessionVersion" | "oauthInstallationId" | "oauthClientId">;
 type Inspection = { effectiveScopes?: string[]; policy?: Policy; installation?: OAuthInstallation; reason?: Rejection };
 export function scopesForOAuthCredential(credential: string[], result: Inspection) {
-  if (result.effectiveScopes) return credential.filter(scope => result.effectiveScopes!.includes(scope));
+  if (result.effectiveScopes) return result.effectiveScopes;
   return result.reason ? [] : result.installation ? installationScopes(result.installation, credential) : applyConnectionScopes(credential, result.policy);
 }
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -61,7 +60,7 @@ export function oauthResourceAuthorization(env: Env, auth: OAuthProps, grantId: 
   if (!auth.oauthExpiresAt || !Number.isFinite(auth.oauthExpiresAt) || auth.oauthExpiresAt <= Date.now() / 1000) {
     return Promise.resolve({ reason: "token_expired" as const });
   }
-  if (env.DB) return inspectD1OAuthGrant(env.DB,auth,grantId).then(effectiveScopes =>
+  if (env.DB) return inspectD1OAuthGrant(env.DB,auth,grantId,auth.scopes).then(effectiveScopes =>
     effectiveScopes ? { effectiveScopes } : { reason:"grant_mismatch" });
   return inspectOAuthGrant(databaseFor(env).pool, auth, grantId);
 }
@@ -91,7 +90,6 @@ export async function withRefreshAdmission(env: Env, run: (hook: TokenHook) => P
         if (activating) await lockIntegrationTopology(sql,props.tenantId);
         await lockOAuthPolicy(sql, props);
         const anchor = props.oauthInstallationId ?? options.grantId;
-        await lockMcpEventGrant(sql, props.tenantId, anchor);
         const consent = new Set(normalizeScopes(props.scopes));
         const requested = normalizeScopes(options.requestedScope).filter(scope => consent.has(scope));
         if (activating) {
@@ -111,7 +109,7 @@ export async function withRefreshAdmission(env: Env, run: (hook: TokenHook) => P
           accept({ accessTokenScope: issued });
           if (await providerFinished) {
             await sql.query(`UPDATE app.oauth_installations SET active_grant_id=$4,active_session_version=$5,active_scopes=$6,
-              selected_scopes=$7,legacy_implicit_scopes='{}',active_expires_at=NULL,policy_revision=policy_revision+1
+              selected_scopes=$7,live_scopes='{}',legacy_implicit_scopes='{}',active_expires_at=NULL,policy_revision=policy_revision+1
               WHERE tenant_id=$1 AND user_id=$2 AND id=$3`, [props.tenantId, props.userId, anchor, options.grantId, props.sessionVersion, issued, row.selected_scopes]);
             await sql.query("UPDATE app.oauth_installation_issuances SET consumed_at=now() WHERE id=$1", [props.oauthIssuanceId]);
           }

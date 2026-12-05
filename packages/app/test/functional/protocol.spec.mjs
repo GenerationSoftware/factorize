@@ -10,17 +10,17 @@ test.beforeAll(async ({ origin: appOrigin, browser: chromium }) => {
 async function setup() { const context = await browser.newContext(), page = await context.newPage(); page.setDefaultTimeout(10000); await page.route("**/api/v1/session", route => route.fulfill({ json: { authenticated: true, user: { id: "owner", email: "owner@example.test" }, team: { id: "tenant", name: "Workspace" }, capabilities: [], expiresAt: "2026-10-10T00:00:00Z" } })); return { context, page }; }
 test("consent refresh preserves OAuth query, scope selection and server-owned redirect", async () => {
   const { context, page } = await setup(); const previews = []; let decision;
-  await page.route("**/api/v1/oauth/consent/preview", route => { previews.push(route.request().postDataJSON()); return route.fulfill({ json: { clientName: "External CLI", scopes: ["team:read", "triggers:read", "integrations:read", "triggers:write"], selectedScopes: ["team:read", "triggers:read", "integrations:read", "triggers:write"], request: "signed-request", signature: "signature", expiresAt: "2026-10-09T12:00:00Z" } }); });
+  await page.route("**/api/v1/oauth/consent/preview", route => { previews.push(route.request().postDataJSON()); return route.fulfill({ json: { clientName: "External CLI", scopes: ["team:read","integrations:read","team:write"], selectedScopes: ["team:read","integrations:read","team:write"], request: "signed-request", signature: "signature", expiresAt: "2026-10-09T12:00:00Z" } }); });
   await page.route("**/api/v1/oauth/consent/decision", route => { decision = route.request().postDataJSON(); return route.fulfill({ json: { redirectTo: origin + "/completed?code=issued" } }); });
-  await page.goto(origin + "/authorize?client_id=client&state=original&code_challenge=challenge"); await page.getByRole("heading", { name: "Authorize External CLI" }).waitFor(); await page.reload(); await page.getByLabel("triggers:write").uncheck(); await page.getByRole("button", { name: "Allow", exact: true }).click(); await page.waitForURL("**/completed?code=issued");
-  assert.equal(previews.at(-1).authorizationQuery, "client_id=client&state=original&code_challenge=challenge"); assert.deepEqual(decision, { request: "signed-request", signature: "signature", decision: "allow", scopes: ["team:read", "triggers:read", "integrations:read"] }); await context.close();
+  await page.goto(origin + "/authorize?client_id=client&state=original&code_challenge=challenge"); await page.getByRole("heading", { name: "Authorize External CLI" }).waitFor(); await page.reload(); await page.getByLabel("team:write").uncheck(); await page.getByRole("button", { name: "Allow", exact: true }).click(); await page.waitForURL("**/completed?code=issued");
+  assert.equal(previews.at(-1).authorizationQuery, "client_id=client&state=original&code_challenge=challenge"); assert.deepEqual(decision, { request: "signed-request", signature: "signature", decision: "allow", scopes: ["team:read","integrations:read"] }); await context.close();
 });
 for (const defaultScopes of [["team:read"], []]) {
   test(`Allow submits the displayed default selection (${defaultScopes.join(", ") || "empty"}) without any checkbox changes`, async () => {
     const { context, page } = await setup();
     try {
       await page.route("**/api/v1/oauth/consent/preview", route => route.fulfill({ json: {
-        clientName: "External CLI", scopes: ["team:read", "triggers:write"], selectedScopes: defaultScopes,
+        clientName: "External CLI", scopes: ["team:read", "team:write"], selectedScopes: defaultScopes,
         request: "signed-request", signature: "signature", expiresAt: "2026-10-09T12:00:00Z",
       } }));
       let decision;
@@ -32,7 +32,7 @@ for (const defaultScopes of [["team:read"], []]) {
       await page.goto(origin + "/authorize?client_id=client&state=original&code_challenge=challenge");
       await page.getByRole("heading", { name: "Authorize External CLI" }).waitFor();
       assert.equal(await page.getByLabel("team:read", { exact: true }).isChecked(), defaultScopes.includes("team:read"));
-      assert.equal(await page.getByLabel("triggers:write", { exact: true }).isChecked(), false);
+      assert.equal(await page.getByLabel("team:write", { exact: true }).isChecked(), false);
       await page.getByRole("button", { name: "Allow", exact: true }).click();
       await page.waitForURL("**/completed?code=issued");
       assert.deepEqual(decision, { request: "signed-request", signature: "signature", decision: "allow", scopes: defaultScopes });
@@ -43,7 +43,7 @@ for (const defaultScopes of [["team:read"], []]) {
 }
 test("device deep link loads metadata and approval sends no protocol tokens", async () => {
   const { context, page } = await setup(); let decision;
-  await page.route("**/api/v1/oauth/device/preview", route => route.fulfill({ json: { userCode: "ABCD-EFGH", clientName: "My CLI", signature: "device-signature", scopes: ["team:read", "triggers:read", "integrations:read"], expiresAt: "2026-10-09T12:00:00Z" } }));
+  await page.route("**/api/v1/oauth/device/preview", route => route.fulfill({ json: { userCode: "ABCD-EFGH", clientName: "My CLI", signature: "device-signature", scopes: ["team:read","integrations:read"], expiresAt: "2026-10-09T12:00:00Z" } }));
   await page.route("**/api/v1/oauth/device/decision", route => { decision = route.request().postDataJSON(); return route.fulfill({ json: { status: "approved" } }); });
   await page.goto(origin + "/device?user_code=ABCD-EFGH"); await page.getByRole("heading", { name: "Authorize My CLI" }).waitFor(); await page.reload(); await page.getByRole("button", { name: "Allow device" }).click(); await page.getByRole("status").filter({ hasText: "Device connected" }).waitFor(); assert.deepEqual(decision, { userCode: "ABCD-EFGH", signature: "device-signature", decision: "allow" }); await context.close();
 });
@@ -70,8 +70,8 @@ test("failed reconnect approval reloads the review and never submits a new conse
     let previewCount = 0;
     const approvals = [];
     await page.route("**/api/v1/oauth/consent/preview", route => route.fulfill({ json: {
-      clientName: "External CLI", reconnect: true, scopes: ["team:read", "triggers:write"], selectedScopes: ["team:read"],
-      unavailableSavedScopes: ["triggers:read"], request: `request-${++previewCount}`, signature: "signature",
+      clientName: "External CLI", reconnect: true, scopes: ["team:read", "team:write"], selectedScopes: ["team:read"],
+      unavailableSavedScopes: ["team:read"], request: `request-${++previewCount}`, signature: "signature",
       expiresAt: "2026-10-09T12:00:00Z",
     } }));
     await page.route("**/api/v1/oauth/consent/decision", route => {
@@ -81,17 +81,17 @@ test("failed reconnect approval reloads the review and never submits a new conse
     });
     await page.goto(origin + "/authorize?client_id=client&state=fresh&code_challenge=challenge");
     await page.getByRole("heading", { name: "Reconnect External CLI" }).waitFor();
-    await page.getByRole("status").filter({ hasText: "These saved permissions are not available in this request and will not be in the new token: triggers:read" }).waitFor();
-    await page.getByLabel("triggers:write").check();
+    await page.getByRole("status").filter({ hasText: "These saved permissions are not available in this request and will not be in the new token: team:read" }).waitFor();
+    await page.getByLabel("team:write").check();
     await page.getByRole("button", { name: "Allow", exact: true }).click();
     await page.getByRole("alert").waitFor();
     await page.getByRole("button", { name: "Reload authorization request" }).click();
-    assert.equal(await page.getByLabel("triggers:write").isChecked(), false);
+    assert.equal(await page.getByLabel("team:write").isChecked(), false);
     assert.equal(approvals.length, 1);
     await page.getByRole("button", { name: "Allow", exact: true }).click();
     await page.waitForURL("**/completed?code=issued");
     assert.deepEqual(approvals.map(({ request, scopes }) => [request, scopes]), [
-      ["request-1", ["team:read", "triggers:write"]], ["request-2", ["team:read"]],
+      ["request-1", ["team:read", "team:write"]], ["request-2", ["team:read"]],
     ]);
   } finally {
     await context.close();
@@ -104,7 +104,7 @@ test("reconnect separates granted, requested, blocked and optional permissions w
   let decision;
   try {
     await page.route("**/api/v1/oauth/consent/preview", route => route.fulfill({ json: {
-      clientName: "External CLI", reconnect: true, scopes: ["team:read", blocked, "triggers:write"],
+      clientName: "External CLI", reconnect: true, scopes: ["team:read", blocked, "team:write"],
       selectedScopes: ["team:read"], grantedScopes: ["team:read"], newScopes: [blocked],
       blockedScopes: [blocked], request: "signed-request", signature: "signature", expiresAt: "2026-10-09T12:00:00Z",
     } }));
@@ -139,8 +139,8 @@ test("defaults to the only compatible reconnect on a callback handoff and waits 
       const reconnect = !!body.target;
       return route.fulfill({json:{clientName:"External CLI", reconnect,
         targets:[{...target, name:"Laptop client", createdAt:"2026-10-09T12:00:00Z"}],
-        scopes:["team:read","triggers:write"], selectedScopes:reconnect ? ["team:read", "triggers:write"] : [],
-        savedOutsideRequestedScopes:reconnect ? ["triggers:write"] : [],
+        scopes:["team:read","team:write"], selectedScopes:reconnect ? ["team:read", "team:write"] : [],
+        savedOutsideRequestedScopes:reconnect ? ["team:write"] : [],
         unavailableSavedScopes:[], request:reconnect ? "reconnect-request" : "new-request", signature:"signed", expiresAt:"2026-10-09T12:00:00Z"}});
     });
     await page.route("**/api/v1/oauth/consent/decision", route => {
@@ -158,8 +158,8 @@ test("defaults to the only compatible reconnect on a callback handoff and waits 
     await page.getByRole("radio", {name:"Reconnect",exact:true}).check();
     await page.getByRole("heading", {name:"Reconnect External CLI"}).waitFor();
     await page.getByRole("heading", {name:"Additional permissions you saved for this connection"}).waitFor();
-    assert.equal(await page.getByLabel("triggers:write").isChecked(), true);
-    await page.getByLabel("triggers:write").uncheck();
+    assert.equal(await page.getByLabel("team:write").isChecked(), true);
+    await page.getByLabel("team:write").uncheck();
     await page.getByRole("button", {name:"Allow", exact:true}).click();
     await page.waitForURL("**/completed?code=issued");
     assert.equal(requests[0].target, undefined);

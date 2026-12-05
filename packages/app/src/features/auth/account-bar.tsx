@@ -6,19 +6,12 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "factorize-api-client";
 import { clearSignedOutIdentity, messageOf, sessionQuery } from "./session";
-import { triggerQuery, triggersQuery } from "../triggers/queries";
-import { ResourceSwitcher } from "../../shared/resource-switcher";
 import beeMark from "../../assets/bee-mark-monochrome.png";
 
 export function AccountBar() {
   const session = useQuery(sessionQuery);
   const authenticated = session.data?.authenticated;
   const pathname = useRouterState({ select: state => state.location.pathname });
-  const triggerMatch = pathname.match(/^\/triggers\/([^/]+)/);
-  const routeTriggerId = triggerMatch && triggerMatch[1] !== "new" ? decodeURIComponent(triggerMatch[1]) : undefined;
-  const currentTriggerId = routeTriggerId;
-  const routeTrigger = useQuery({ ...triggerQuery(currentTriggerId ?? ""), enabled: !!authenticated && !!currentTriggerId, retry: false });
-  const projectTriggers = useQuery({ ...triggersQuery(), enabled: !!authenticated && !!currentTriggerId });
   const navigate = useNavigate();
   const logout = useMutation({
     retry: false,
@@ -38,7 +31,6 @@ export function AccountBar() {
     document.addEventListener("pointerdown", click); document.addEventListener("keydown", key);
     return () => { document.removeEventListener("pointerdown", click); document.removeEventListener("keydown", key); };
   }, [accountOpen, mobileAccountOpen]);
-  const chooseTrigger = (id: string) => { void navigate({ to: "/triggers/$triggerId", params: { triggerId: id } }); };
   const email = session.data?.authenticated ? session.data.user.email ?? "" : "";
   const initials = (email || "?").split("@")[0].split(/[._-]/).filter(Boolean).slice(0, 2).map((part: string) => part[0]).join("").toUpperCase() || "?";
   return <header className="border-b border-stone-200 bg-white dark:border-slate-800 dark:bg-slate-950">
@@ -52,10 +44,6 @@ export function AccountBar() {
         <span aria-hidden="true" className="hidden h-8 w-px shrink-0 bg-stone-300 dark:bg-slate-700" />
         {authenticated ? <div className="flex min-w-0 flex-1 items-center gap-2 text-sm font-semibold sm:flex-initial">
           <Link to="/" title={session.data?.authenticated ? session.data.team.name ?? "Team" : "Team"} className="min-w-0 shrink-0 max-w-[24vw] truncate py-1 sm:max-w-56 hover:text-factorize-700 dark:hover:text-factorize-500">{session.data?.authenticated ? session.data.team.name ?? "Team" : "Team"}</Link>
-          {currentTriggerId && <><span aria-hidden="true" className="hidden text-slate-400 sm:mr-1 sm:inline">/</span><div className="flex min-w-0 items-center">
-            {routeTrigger.data ? <Link to="/triggers/$triggerId" params={{ triggerId: routeTrigger.data.id }} title={routeTrigger.data.name} className="min-w-0 max-w-[42vw] truncate rounded-md py-1 text-slate-700 transition-colors hover:bg-stone-100 hover:text-factorize-700 dark:text-slate-200 dark:hover:bg-slate-800 sm:max-w-56">{routeTrigger.data.name}</Link> : <span className="truncate text-slate-600 dark:text-slate-300">{routeTrigger.isPending ? "Loading trigger…" : routeTrigger.error ? "Trigger unavailable" : "Trigger"}</span>}
-            <ResourceSwitcher compact kind="Trigger" items={(projectTriggers.data ?? []).map(trigger => ({ id: trigger.id, name: trigger.name }))} currentId={currentTriggerId} loading={projectTriggers.isPending} error={projectTriggers.error?.message} onSelect={chooseTrigger} />
-          </div></>}
         </div> : <Link to="/" className="text-sm font-semibold">Dashboard</Link>}
       </div>
       <div className="flex shrink-0 items-center gap-2 sm:gap-4">
@@ -78,7 +66,7 @@ export function AccountBar() {
         </div> : <Link to="/auth/login" className="rounded-lg px-3 py-2 text-sm font-semibold">Account</Link>}
       </div>
     </nav>
-    {authenticated && (["/", "/triggers", "/events", "/integrations", "/workloads"].includes(pathname) || pathname.startsWith("/events/") || pathname === "/apps" || pathname.startsWith("/workloads/") || (pathname === "/clients" || pathname.startsWith("/clients/")) || pathname.startsWith("/settings/") || pathname === "/settings") && <TeamNavigation pathname={pathname}/>}
+    {authenticated && (["/", "/integrations", "/workloads"].includes(pathname) || pathname.startsWith("/workloads/") || (pathname === "/clients" || pathname.startsWith("/clients/")) || pathname.startsWith("/settings/") || pathname === "/settings") && <TeamNavigation pathname={pathname}/>}
     {logout.isError && <p role="alert">{logout.error.message}</p>}
   </header>;
 }

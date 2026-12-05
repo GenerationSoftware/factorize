@@ -5,16 +5,10 @@ const id = "11111111-1111-4111-8111-111111111111";
 const target = { kind: "exe", id };
 const linearTarget = { kind: "linear", id: "linear" };
 const emptyImpact = {
-  fingerprint: "initial", sources: [], lookups: [], pausedEvents: [], clients: [], workloads: [], needsConfirmation: false,
+  fingerprint: "initial", clients: [], workloads: [], needsConfirmation: false,
 };
 const dependentImpact = {
   fingerprint: "with-dependencies",
-  sources: [{ id: "src-1", triggerId: "trigger-1", triggerName: "Daily inbox", eventId: "event-1", eventName: "New message", sourceName: "Inbox webhook", deleteTrigger: true }],
-  lookups: [
-    { eventId: "event-2", eventName: "Enriched message", name: "workspace", cascaded: false },
-    { eventId: "event-2", eventName: "Enriched message", name: "details", cascaded: true },
-  ],
-  pausedEvents: [{ id: "event-2", name: "Enriched message" }],
   clients: [{ id: "client-1", name: "Inbox client" }],
   workloads: [{ id: "workload-1", name: "Inbox workload", revoked: true }],
   needsConfirmation: true,
@@ -33,7 +27,7 @@ async function mockRemoval(page, { impact, stale, installedTarget = target }) {
     if (path === "/api/v1/integrations") return route.fulfill({ json: {
       linear: installed && installedTarget.kind === "linear" ? { organizationName: "Test workspace", viewerEmail: null } : null,
       clickup: null, exeConnections: installed && installedTarget.kind === "exe" ? [{ connectionId: id }] : [],
-      ampConnections: [], cloudflareTail: { installations: [] },
+      ampConnections: [],
     } });
     if (path === "/api/v1/fly/connection") return route.fulfill({ json: { connection: null } });
     if (path === "/api/v1/integrations/bearer") return route.fulfill({ json: { integrations: [], revision: 0 } });
@@ -70,11 +64,8 @@ test("dependency preview names affected objects; cancel does not write and stale
   const { previews, confirms } = await mockRemoval(page, { impact: dependentImpact, stale: revised });
   await page.goto(origin + "/integrations");
   const dialog = await openRemoval(page);
-  await expect(dialog.getByText(/Inbox webhook in Daily inbox/)).toBeVisible();
-  await expect(dialog.getByText(/details in Enriched message.*Depends on a removed lookup/)).toBeVisible();
   await expect(dialog.getByText("Inbox client", { exact: true })).toBeVisible();
   await expect(dialog.getByText(/Inbox workload.*Factorize grant revoked/)).toBeVisible();
-  await expect(dialog.getByRole("heading", { name: "Events paused or left without active sources" })).toBeVisible();
   expect(previews).toEqual([target]);
   expect(confirms).toEqual([]);
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -118,7 +109,6 @@ test("Linear can be deleted from its row after reviewing the impact", async ({ p
   const { previews, confirms } = await mockRemoval(page, { impact: dependentImpact, installedTarget: linearTarget });
   await page.goto(origin + "/integrations");
   const dialog = await openRemoval(page, "Linear");
-  await expect(dialog.getByText(/Inbox webhook in Daily inbox/)).toBeVisible();
   expect(previews).toEqual([linearTarget]);
   expect(confirms).toEqual([]);
   await dialog.getByRole("button", { name: "Delete and apply changes", exact: true }).click();

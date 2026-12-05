@@ -5,13 +5,9 @@ import { ApiService } from "../../api-service";
 import { ServiceError } from "../../service-contract";
 import { appConfig } from "../../config/runtime";
 import type { Env, OAuthProps } from "../../types";
-import { normalizeScopes } from "../../access-control/domain/scopes";
 import { initialIntegrationOverrides } from "../../access-control/application/oauth-reconnect";
-import { listenForEvents } from "../../subscriptions/api/event-subscription";
-import { activeVmAuthorization } from "../../vm-grants/application/vm-auth";
-import { errorResponse } from "../rest/error-response";
 import { createMcpServer } from "./registry";
-import { mcpOAuthChallenge, oauthResourceAuthorization, scopesForOAuthCredential } from "./mcp-oauth-auth";
+import { mcpOAuthChallenge, oauthResourceAuthorization } from "./mcp-oauth-auth";
 import { mcpMissingScopes } from "./mcp-oauth-scopes";
 
 export async function dispatchMcp(request: Request, env: Env, auth: OAuthProps | null, ctx: ExecutionContext, oauthPolicy: Awaited<ReturnType<typeof oauthResourceAuthorization>>["policy"]): Promise<Response> {
@@ -32,30 +28,10 @@ export async function dispatchMcp(request: Request, env: Env, auth: OAuthProps |
       if (missing) return mcpOAuthChallenge(env, undefined, missing);
     }
     mcpBodies.set(request,body);
-    if (body?.method === "subscriptions/listen" && body.params?.notifications?.resourceSubscriptions) {
-      const listenerAuth = auth;
-      const subscriptions = body.params.notifications.resourceSubscriptions as string[];
-      const eventListener = subscriptions.length > 0 && subscriptions.every(uri => typeof uri === "string" && uri.startsWith("factorize://events/"));
-      const requiredScope = "triggers:read";
-      const credentialActive = async () => {
-        if (listenerAuth.authMethod === "vm") return (await activeVmAuthorization(env, listenerAuth))?.includes(requiredScope) ?? false;
-        if (listenerAuth.oauthGrantId) {
-          const token = await env.OAUTH_PROVIDER?.unwrapToken<OAuthProps>(request.headers.get("Authorization")?.slice(7) ?? "");
-          if (token?.grantId !== listenerAuth.oauthGrantId || token.expiresAt <= Date.now()/1000) return false;
-          const status = await oauthResourceAuthorization(env, { ...listenerAuth, oauthExpiresAt: token.expiresAt }, token.grantId);
-          if ("reason" in status && status.reason) return false;
-          const tokenScopes = normalizeScopes(token.scope).filter(scope => listenerAuth.scopes.includes(scope));
-          return scopesForOAuthCredential(tokenScopes, status).includes(requiredScope);
-        }
-        return listenerAuth.scopes.includes(requiredScope); // The database read rechecks owner membership and key activity.
-      };
-      if (eventListener) listeners.set(request,() => listenForEvents(request,body,mcpService,()=>createMcpServer(mcpService,true,request.signal),credentialActive,ctx).catch(error => errorResponse(error,appConfig(env).origin)));
-    }
   }
   return await mcp(request, mcpService, env, ctx);
 }
 
-const listeners = new WeakMap<Request,()=>Promise<Response>>();
 const mcpBodies = new WeakMap<Request, unknown>();
 const mcpServices = new WeakMap<Request, ApiService>();
 const mcpSignals=new WeakMap<ApiService,AbortSignal>();
@@ -63,10 +39,10 @@ const mcpSignals=new WeakMap<ApiService,AbortSignal>();
 // The SDK owns the request-scoped transport/server lifecycle. The factory only
 // resolves the service for the request being served, so tenant context cannot
 // leak between concurrent MCP calls.
-const mcpHandler = createMcpHandler(({ requestInfo, era }) => {
+const mcpHandler = createMcpHandler(({ requestInfo }) => {
     const service = requestInfo && mcpServices.get(requestInfo);
     if (!service) throw new Error("MCP request context is unavailable");
-    return createMcpServer(service,era === "modern",mcpSignals.get(service));
+    return createMcpServer(service,mcpSignals.get(service));
 });
 
 const mcpApps = new Map<string, Hono>();
@@ -75,17 +51,8 @@ function mcpAppFor(hostname: string) {
     if (!app) {
       const protocol = createMcpHonoApp({ host: hostname, allowedHosts: [hostname], allowedOrigins: [hostname] });
       protocol.all("/mcp", async c => {
-        const listener = listeners.get(c.req.raw);
-        if (listener) return listener();
         const parsedBody = (c as any).get("parsedBody");
-        const response = await mcpHandler.fetch(c.req.raw, { parsedBody });
-        // The SDK's core discovery codec strips draft capabilities. Add the
-        // Events capability after the SDK validates and encodes discovery.
-        if (parsedBody?.method !== "server/discover" || !response.ok ||
-            !response.headers.get("Content-Type")?.startsWith("application/json")) return response;
-        const message = await response.json<{ result?: { capabilities?: Record<string, unknown> } }>();
-        if (message.result?.capabilities) message.result.capabilities.events = {};
-        return Response.json(message, { status: response.status, headers: response.headers });
+        return mcpHandler.fetch(c.req.raw, { parsedBody });
       });
       app = new Hono();
       app.use("*",async(c,next)=> { if(mcpBodies.has(c.req.raw)) (c as any).set("parsedBody",mcpBodies.get(c.req.raw)); await next(); });

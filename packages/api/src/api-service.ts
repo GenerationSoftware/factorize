@@ -12,10 +12,7 @@ import { AppsService } from "./apps/application/apps-service";
 
 import { IntegrationsService } from "./integrations/application/integrations-service";
 import { VmGrantsService } from "./vm-grants/application/vm-grants-service";
-import { SubscriptionsService } from "./subscriptions/application/subscriptions-service";
-import { TriggersService } from "./triggers/application/triggers-service";
 
-import { eventsFor } from "./events/event-module";
 
 import { activeVmAuthorization } from "./vm-grants/application/vm-auth";
 import { BuiltinSkillError, builtinSkillDocuments, builtinSkillEntry, builtinSkill, builtinSkillResource } from "./skills/builtin-skills";
@@ -34,15 +31,6 @@ import { ServiceError, publicValue } from "./service-contract";
 type Scope = (typeof AGENT_SCOPES)[number];
 
 export class ApiService {
-  get events() {
-    return eventsFor(this.env, this.auth, scope => this.authorize(scope));
-  }
-  get triggers() {
-    return new TriggersService(this.env, this.auth, scope => this.authorize(scope));
-  }
-  get subscriptions() {
-    return new SubscriptionsService(this.env, this.auth, scope => this.authorize(scope), scope => this.authorizeOwnerSession(scope));
-  }
   get portableGrants() { return new PortableGrants(this.env,this.auth,()=>this.authorize("vms:edit"),()=>this.authorizeOwnerSession("vms:edit")); }
   get vmGrants() {
     return new VmGrantsService(this.env, this.auth, scope => this.authorize(scope));

@@ -5,8 +5,7 @@ import { registeredTools, syncInventory } from "./inventory.mjs";
 
 const pathways = [
   { title: "Use an API", file: "work/use-an-api", skill: "use-an-api", tools: ["get_api_reflection", "request_api", "get_api_operation"], scopes: ["proxy:use"] },
-  { title: "Give a VM access", file: "work/vm-access", skill: "grant-vm-access", tools: ["grant_vm_permissions", "list_vms", "revoke_vm_permissions"], scopes: ["vms:read", "vms:edit", "triggers:read"] },
-  { title: "React to an event", file: "work/triggers", skill: "manage-triggers", tools: ["create_event", "create_trigger", "fire_trigger", "list_event_occurrences"], scopes: ["triggers:read", "triggers:write"] },
+  { title: "Give a VM access", file: "work/vm-access", skill: "grant-vm-access", tools: ["grant_vm_permissions", "list_vms", "revoke_vm_permissions"], scopes: ["vms:read", "vms:edit", "integrations:read"] },
 ];
 const headingSlug = title => title.toLowerCase().replace(/[^a-z0-9 -]/g, "").replaceAll(" ", "-");
 
@@ -54,7 +53,6 @@ export async function checkContent() {
     for (const [ , symbol ] of source.matchAll(/`([a-z][a-z_]*_[a-z_]+)`/g)) if (!tools.has(symbol)) throw new Error("Unregistered skill tool: " + symbol);
   }
   const reference = guides.get("mcp/tools");
-  for (const phrase of ["resource-updated notification", "factorize://events/", "duplicate", "idempotencyKey"]) if (!reference.includes(phrase)) throw new Error("Missing Event/Trigger contract detail: " + phrase);
   for (const method of ["skills/list", "skills/get"]) if (!guides.get("mcp/overview").includes(method)) throw new Error("Missing built-in MCP Skills documentation: " + method);
   await syncInventory(true);
   console.log("Validated " + pages.length + " pages, recipe and skill links, redirects, and registered MCP inventory.");

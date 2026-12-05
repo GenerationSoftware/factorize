@@ -1,3 +1,4 @@
+import { accessTokensFor } from "../../access-control/application/access-tokens";
 import { inspectD1OAuthGrant } from "../../access-control/storage/d1-oauth-installations";
 import { activeD1HetznerScope } from "../../integrations/application/hetzner-access";
 import { D1AgentResponses, expiredD1AgentResponses } from "../storage/d1-agent-responses";
@@ -79,8 +80,42 @@ export class AgentApiService {
     return { id:vmGrantId,kind:"vm" as const,scopes,policy:{ disabled_scopes:[],integration_overrides:{} } };
   }
 
-  async identity(): Promise<{id: string; kind: "vm" | "oauth"; policy: ConnectionPolicy; scopes: string[]; explicit?: boolean}> {
+  private async accessTokenIdentity(accessTokenId: string) {
+    const { tenantId, userId, sessionVersion } = this.auth;
+    const scopes = await accessTokensFor(this.env, tenantId).activeScopes(accessTokenId, userId, sessionVersion);
+    if (!scopes) throw invalidIdentity();
+    if (!scopes.includes("proxy:use")) {
+      throw new AgentApiError(403, "insufficient_scope", "The proxy:use scope is required.", "proxy:use");
+    }
+
+    // The owner-credential storage kind is shared with OAuth. A reserved subject
+    // prefix gives each API key its own response, payload and operation identity.
+    const subject = "access-token:" + accessTokenId;
+    const id = crypto.randomUUID();
+    const row = this.env.DB
+      ? await this.env.DB.prepare(`INSERT INTO agent_identities
+          (tenant_id,id,kind,subject,user_id,session_version,created_at)
+          VALUES (?1,?2,'oauth',?3,?4,?5,?6)
+          ON CONFLICT(tenant_id,kind,subject) DO UPDATE SET subject=excluded.subject
+            WHERE user_id=excluded.user_id AND session_version=excluded.session_version AND installation_id IS NULL
+          RETURNING id`).bind(tenantId,id,subject,userId,sessionVersion,Date.now()).first<{ id: string }>()
+      : (await this.database.pool.query<{ id: string }>(`INSERT INTO app.agent_identities
+          (tenant_id,id,kind,subject,user_id,session_version)
+          VALUES ($1,$2,'oauth',$3,$4,$5)
+          ON CONFLICT(tenant_id,kind,subject) DO UPDATE SET subject=excluded.subject
+            WHERE agent_identities.user_id=excluded.user_id AND agent_identities.session_version=excluded.session_version
+              AND agent_identities.revoked_at IS NULL
+          RETURNING id`, [tenantId,id,subject,userId,sessionVersion])).rows[0];
+    if (!row) throw invalidIdentity();
+    return { id: row.id, kind: "access_token" as const, scopes: normalizeScopes(scopes),
+      policy: { disabled_scopes: [], integration_overrides: {} }, explicit: true };
+  }
+
+  async identity(): Promise<{id: string; kind: "vm" | "oauth" | "access_token"; policy: ConnectionPolicy; scopes: string[]; explicit?: boolean}> {
     const auth = this.auth;
+    if (auth.authMethod === "access_token" && auth.accessTokenId && !auth.oidcAccessDigest) {
+      return this.accessTokenIdentity(auth.accessTokenId);
+    }
     if (this.env.DB) return auth.authMethod === "vm" ? this.d1VmIdentity(this.env.DB) : this.d1OAuthIdentity(this.env.DB);
     if (auth.authMethod === "vm") {
       const scopes = await activeVmAuthorization(this.env, auth);
@@ -117,7 +152,7 @@ export class AgentApiService {
     const row = this.env.DB ? await new D1AgentIntegrations(this.env.DB, this.auth.tenantId).get(integration)
       : (await this.database.pool.query<AgentIntegration>("SELECT * FROM app.agent_integrations WHERE tenant_id=$1 AND id=$2", [this.auth.tenantId, integration])).rows[0];
     if (!row || row.policy === "disabled") throw forbidden();
-    if (row.kind === "hetzner") {
+    if (row.kind === "hetzner" && identity.kind !== "access_token") {
       const { tenantId, userId, sessionVersion, oauthInstallationId, oauthGrantId, oauthExpiresAt } = this.auth;
       if (identity.kind !== "oauth" || row.credential_id !== "hetzner" || !oauthInstallationId || !oauthGrantId ||
           typeof oauthExpiresAt !== "number") throw forbidden();
@@ -126,7 +161,7 @@ export class AgentApiService {
       if (scope !== requiredIntegrationScope(row)) throw forbidden();
       return { identity, integration: row };
     }
-    if (identity.kind === "vm" && (!row.available || !identity.scopes.includes(requiredIntegrationScope(row)))) throw forbidden();
+    if (identity.kind !== "oauth" && (!row.available || !identity.scopes.includes(requiredIntegrationScope(row)))) throw forbidden();
     const access = connectionAccess(row, identity.scopes, identity.policy, identity.explicit || this.auth.explicitIntegrationScopes);
     if (access === "blocked") throw forbidden();
     if (access === "requestable") throw new AgentApiError(403, "insufficient_scope", "Approve this integration before making the request.", requiredIntegrationScope(row));
@@ -138,7 +173,7 @@ export class AgentApiService {
       : (await this.database.pool.query<AgentIntegration>("SELECT * FROM app.agent_integrations WHERE tenant_id=$1 ORDER BY name,id", [this.auth.tenantId])).rows;
     const result = [];
     for (const row of rows) {
-      if (row.policy === "disabled" || (identity.kind === "vm" && (row.kind === "hetzner" || !identity.scopes.includes(requiredIntegrationScope(row))))) continue;
+      if (row.policy === "disabled" || (identity.kind !== "oauth" && ((identity.kind === "vm" && row.kind === "hetzner") || !identity.scopes.includes(requiredIntegrationScope(row))))) continue;
       let access: "granted" | "requestable" | "unavailable" = "granted";
       try { await this.authorize(row.id); } catch (error) {
         if (!(error instanceof AgentApiError) || error.status === 401) throw error;
@@ -153,7 +188,7 @@ export class AgentApiService {
       requestUrl: appConfig(this.env).origin + "/api/v1/agent/requests",
       readResponseUrl: appConfig(this.env).origin + "/api/v1/agent/responses/read",
       requestTool: "request_api", readResponseTool: "read_api_response",
-      authentication: "Call MCP request_api with integration, method and relative path (see each requestExample). MCP supplies authorization; never request or construct a credential. OAuth connections require proxy:use; renew consent if missing. read_api_response retrieves retained response handles. If these tools are missing from the client catalog, refresh/reconnect the connector and compare server tools/list; an HTTP URL alone is not usable by a tool-only client.",
+      authentication: "Call MCP request_api with integration, method and relative path (see each requestExample). MCP supplies authorization. Client connections and API keys need proxy:use and the integration permission. read_api_response retrieves retained response handles. If these tools are missing from the client catalog, refresh/reconnect the connector and compare server tools/list; an HTTP URL alone is not usable by a tool-only client.",
     }, integrations: result};
   }
   private egress() {

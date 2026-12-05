@@ -4,7 +4,7 @@ import { AgentApiError } from "../../proxy/api/agent-api-error";
 import { integrationRemovalPreview, type IntegrationRemovalTarget } from "../api/integration-removal-contracts";
 import { CredentialRepository } from "../../credentials/storage/credential-repository";
 import type { Database, DatabaseClient } from "../../postgres/database";
-import { inspectIntegrationTopology, applyIntegrationTopology, lockIntegrationTopology, lockIntegrationTopologyRows } from "../storage/integration-removal-topology";
+import { lockIntegrationTopology } from "../storage/integration-removal-topology";
 import { inspectIntegrationAccess, removeIntegrationAccess } from "./integration-removal-access";
 
 const notFound = () => new AgentApiError(404, "not_found", "Integration not found.");
@@ -24,8 +24,8 @@ export class IntegrationRemoval {
     let credential: Credential | undefined;
     let collectionRevision = 0;
     const first = async (query: string, values: unknown[]): Promise<Credential | undefined> => (await sql.query<Credential>(query + rowLock,values)).rows[0];
-    if (kind === "exe" || kind === "amp" || kind === "cloudflareTail") {
-      const key = (kind === "cloudflareTail" ? "cloudflare-tail" : kind) + ":" + id;
+    if (kind === "exe" || kind === "amp") {
+      const key = kind + ":" + id;
       credential = await first("SELECT xmin::text AS stamp FROM app.connections WHERE tenant_id=$1 AND kind=$2", [tenant,key]);
     } else if (kind === "linear") {
       if (id !== "linear") throw notFound();
@@ -51,13 +51,11 @@ export class IntegrationRemoval {
     }
     if (!credential) throw notFound();
     const registration = (await sql.query<Registration>("SELECT id,revision,epoch FROM app.agent_integrations WHERE tenant_id=$1 AND kind=$2 AND credential_id=$3" + rowLock, [tenant,kind,id])).rows[0];
-    const topology = await inspectIntegrationTopology(sql,tenant,{...target,registrationId:registration?.id ?? null});
     const access = registration ? await inspectIntegrationAccess(sql,tenant,registration.id) : null;
-    const {versions,...visibleTopology} = topology;
     const {evidence,...visibleAccess} = access ?? {clients:[],workloads:[],evidence:null};
-    const summary = { ...visibleTopology, ...visibleAccess, needsConfirmation: Boolean(topology.sources.length || topology.lookups.length || visibleAccess.clients.length || visibleAccess.workloads.length) };
-    const fingerprint = await hmac(JSON.stringify([tenant,this.owner.userId,this.owner.sessionVersion,target,credential.stamp,registration,collectionRevision,versions,evidence,summary]),this.signingSecret);
-    return { preview: integrationRemovalPreview.parse({...summary,fingerprint}), credential, registration, topology, access, collectionRevision };
+    const summary = { ...visibleAccess, needsConfirmation: Boolean(visibleAccess.clients.length || visibleAccess.workloads.length) };
+    const fingerprint = await hmac(JSON.stringify([tenant,this.owner.userId,this.owner.sessionVersion,target,credential.stamp,registration,collectionRevision,evidence,summary]),this.signingSecret);
+    return { preview: integrationRemovalPreview.parse({...summary,fingerprint}), credential, registration, access, collectionRevision };
   }
 
   async preview(target: IntegrationRemovalTarget) {
@@ -72,13 +70,9 @@ export class IntegrationRemoval {
     return this.database.transaction(async sql => {
       await lockIntegrationTopology(sql,tenant);
       const before = await this.inspect(sql,target);
-      // Event evaluation locks its Trigger before its Event and can refresh provider
-      // credentials. Preserve that order before taking credential locks here.
-      await lockIntegrationTopologyRows(sql,tenant,before.topology);
       const impact = await this.inspect(sql,target,true);
       if (before.preview.fingerprint !== impact.preview.fingerprint) throw stale();
       if ((confirmation && confirmation.fingerprint !== impact.preview.fingerprint) || (impact.preview.needsConfirmation && !confirmation?.confirmImpact)) throw stale();
-      await applyIntegrationTopology(sql,tenant,impact.topology);
       const registry = impact.registration;
       if (registry && impact.access) await removeIntegrationAccess(sql,tenant,registry.id,impact.access);
       const {kind,id} = target;
@@ -103,7 +97,7 @@ export class IntegrationRemoval {
         // Only the current singleton is replaceable by an in-flight OAuth dialog.
         if (impact.credential.singleton) await sql.query("DELETE FROM app.cloudflare_oauth_attempts WHERE tenant_id=$1", [tenant]);
       } else {
-        await sql.query("DELETE FROM app.connections WHERE tenant_id=$1 AND kind=$2", [tenant,(kind === "cloudflareTail" ? "cloudflare-tail" : kind) + ":" + id]);
+        await sql.query("DELETE FROM app.connections WHERE tenant_id=$1 AND kind=$2", [tenant,kind + ":" + id]);
       }
       if (registry) {
         await sql.query("DELETE FROM app.team_permission_defaults WHERE tenant_id=$1 AND permission=$2", [tenant,"integration:"+registry.id]);

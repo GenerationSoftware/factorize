@@ -12,7 +12,7 @@ const installation = vi.hoisted(() => ({
 vi.mock("../src/access-control/application/oauth-installations", () => installation);
 
 const session = { tenantId: "tenant", userId: "owner", email: "owner@example.test", sessionVersion: 2, exp: Math.floor(Date.now() / 1000) + 3600 };
-const parsed = { responseType: "code", clientId: "client", redirectUri: "https://client.test/callback", scope: ["team:read", "triggers:read", "integrations:read", "triggers:read", "triggers:write", "triggers:write", "triggers:write"], state: "state", codeChallenge: "challenge", codeChallengeMethod: "S256", resource: "https://factorize.test/mcp", issuer: "https://factorize.test" };
+const parsed = { responseType: "code", clientId: "client", redirectUri: "https://client.test/callback", scope: ["team:read","integrations:read","team:write"], state: "state", codeChallenge: "challenge", codeChallengeMethod: "S256", resource: "https://factorize.test/mcp", issuer: "https://factorize.test" };
 const queryWithScope = { authorizationQuery: "client_id=client&scope=fixture" };
 const deniedId = "18a2410e-ea09-4fe0-af8a-719c0c91e6e2";
 const integrationScope = `integration:${deniedId}:1`;
@@ -75,13 +75,13 @@ describe("static consent support", () => {
     const { env, oauth } = fixture(), preview = (await consentPreview(env, session, queryWithScope))!;
     expect(preview.clientName).toBe("External client");
     expect(preview.selectedScopes).toEqual([]);
-    const input = { request: preview.request, signature: preview.signature, decision: "allow" as const, scopes: ["team:read", "triggers:read", "integrations:read"] };
+    const input = { request: preview.request, signature: preview.signature, decision: "allow" as const, scopes: ["team:read","integrations:read"] };
     for (const modified of [{ ...session, tenantId: "other" }, { ...session, userId: "other" }, { ...session, sessionVersion: 3 }]) expect(await consentDecision(env, modified, input)).toBeNull();
-    expect(await consentDecision(env, session, { ...input, scopes: ["team:write", "triggers:write", "integrations:write"] })).toBeNull();
+    expect(await consentDecision(env, session, { ...input, scopes: ["team:write","integrations:write"] })).toBeNull();
     expect(await consentDecision(env, session, { ...input, request: input.request + "x" })).toBeNull();
     expect(oauth.completeAuthorization).not.toHaveBeenCalled();
     expect((await consentDecision(env, session, input))?.redirectTo).toContain("code=authorized");
-    expect(oauth.completeAuthorization.mock.calls[0][0]).toMatchObject({ scope: ["team:read", "triggers:read", "integrations:read"], props: { tenantId: session.tenantId, userId: session.userId, sessionVersion: 2, scopes: ["team:read", "triggers:read", "integrations:read"] } });
+    expect(oauth.completeAuthorization.mock.calls[0][0]).toMatchObject({ scope: ["team:read","integrations:read"], props: { tenantId: session.tenantId, userId: session.userId, sessionVersion: 2, scopes: ["team:read","integrations:read"] } });
     oauth.lookupClient.mockResolvedValue({ clientId: "client", clientName: "External client", redirectUris: ["https://other.test/callback"], tokenEndpointAuthMethod: "none" });
     expect(await consentDecision(env, session, input)).toBeNull();
   });
@@ -134,7 +134,7 @@ describe("static consent support", () => {
     consentDecision(env, session, { request: preview.request, signature: preview.signature, decision: "allow", scopes }, consentBrowsers.get(preview));
 
   it("offers compatible alternatives but defaults to a separate connection even if exactly one matches", async () => {
-    const { env, oauth } = fixture(["integrations:read"], { approved: ["team:read"], saved: ["team:read", "triggers:write"] });
+    const { env, oauth } = fixture(["integrations:read"], { approved: ["team:read"], saved: ["team:read", "team:write"] });
     const fresh = await consentPreview(env, session, queryWithScope);
     expect(fresh).toMatchObject({ reconnect: false, selectedScopes: ["integrations:read"],
       targets: [{ kind: "legacy", id: "previous-grant", name: "Laptop" }] });
@@ -145,12 +145,12 @@ describe("static consent support", () => {
   });
 
   it("stages reconnect of only the selected installation, with identical displayed and issued scopes", async () => {
-    const saved = { approved: ["team:read"], saved: ["team:read", "triggers:write"] };
+    const saved = { approved: ["team:read"], saved: ["team:read", "team:write"] };
     const f = fixture(["integrations:read"], saved);
     const { env, oauth } = f;
     await expect(consentPreview(env, session, explicit)).rejects.toThrow("before choosing an existing connection");
     const preview = await reconnectPreview(f, explicit);
-    expect(preview).toMatchObject({ reconnect: true, selectedScopes: ["team:read", "triggers:write"], unavailableSavedScopes: [] });
+    expect(preview).toMatchObject({ reconnect: true, selectedScopes: ["team:read", "team:write"], unavailableSavedScopes: [] });
     expect(await approve(env, preview)).toMatchObject({ redirectTo: expect.stringContaining("code=authorized") });
     expect(installation.materializeLegacyOAuthInstallation.mock.calls[0].slice(2)).toEqual([session, "previous-grant", parsed.clientId, parsed.redirectUri]);
     expect(installation.prepareOAuthIssuance.mock.calls[0][1]).toMatchObject({ installationId: "installation-id", policyRevision: 1, selectedScopes: preview.selectedScopes, credentialScopes: preview.selectedScopes });
@@ -161,18 +161,18 @@ describe("static consent support", () => {
   });
 
   it("offers available saved permissions on an explicitly selected, scope-limited reconnect", async () => {
-    const f = fixture(undefined, { approved: ["team:read"], saved: ["team:read", "triggers:write"] });
+    const f = fixture(undefined, { approved: ["team:read"], saved: ["team:read", "team:write"] });
     const { env, oauth } = f;
     oauth.parseAuthRequest.mockResolvedValue({ ...parsed, scope: ["team:read"] });
     const limited = await reconnectPreview(f, explicit);
-    expect(limited).toMatchObject({ scopes: ["team:read", "triggers:write"], selectedScopes: ["team:read", "triggers:write"], savedOutsideRequestedScopes: ["triggers:write"], unavailableSavedScopes: [] });
+    expect(limited).toMatchObject({ scopes: ["team:read", "team:write"], selectedScopes: ["team:read", "team:write"], savedOutsideRequestedScopes: ["team:write"], unavailableSavedScopes: [] });
     expect(await approve(env, limited)).toMatchObject({ redirectTo: expect.any(String) });
     expect(installation.prepareOAuthIssuance.mock.calls[0][1]).toMatchObject({
-      selectedScopes: ["team:read", "triggers:write"], credentialScopes: ["team:read", "triggers:write"],
+      selectedScopes: ["team:read", "team:write"], credentialScopes: ["team:read", "team:write"],
     });
     oauth.parseAuthRequest.mockResolvedValue({ ...parsed, scope: [] });
     const omitted = await reconnectPreview(f, { ...explicit, authorizationQuery: "client_id=client" });
-    expect(omitted.selectedScopes).toEqual(["team:read", "triggers:write"]);
+    expect(omitted.selectedScopes).toEqual(["team:read", "team:write"]);
     expect(omitted.newScopes).toEqual([]);
   });
 
@@ -223,9 +223,9 @@ describe("static consent support", () => {
   });
 
   it("inspects only public device metadata and keeps grant/code state server-owned", async () => {
-    const { env, oauth } = fixture(); delete env.DATABASE; const form = new FormData(); form.set("client_id", "client"); form.set("scope", "team:read triggers:read integrations:read");
-    const issued = await (await deviceAuthorization(new Request(env.APP_ORIGIN + "/oauth/device_authorization", { method: "POST", body: form }), env, oauth as any, ["team:read", "triggers:read", "integrations:read"])).json() as any;
-    const info = await inspectDevice(env, issued.user_code); expect(info).toMatchObject({ clientName: "External client", scopes: ["team:read", "triggers:read", "integrations:read"] }); expect(info).not.toHaveProperty("device_code");
+    const { env, oauth } = fixture(); delete env.DATABASE; const form = new FormData(); form.set("client_id", "client"); form.set("scope", "team:read team:read integrations:read");
+    const issued = await (await deviceAuthorization(new Request(env.APP_ORIGIN + "/oauth/device_authorization", { method: "POST", body: form }), env, oauth as any, ["team:read","integrations:read"])).json() as any;
+    const info = await inspectDevice(env, issued.user_code); expect(info).toMatchObject({ clientName: "External client", scopes: ["team:read","integrations:read"] }); expect(info).not.toHaveProperty("device_code");
     expect(await decideDevice(env, oauth as any, session, issued.user_code, "allow")).toEqual({ status: "approved" }); expect(await inspectDevice(env, issued.user_code)).toBeNull(); expect(await decideDevice(env, oauth as any, session, issued.user_code, "allow")).toBeNull(); expect(oauth.completeAuthorization).toHaveBeenCalledTimes(1);
   });
 });

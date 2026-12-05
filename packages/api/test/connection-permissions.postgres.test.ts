@@ -52,14 +52,14 @@ it.skipIf(!url)("preserves blocked integrations through a connection permission 
     const updatedScopes = [...saved.scopes, "team:write"];
     await save({ scopes: updatedScopes, expectedRevision: saved.revision });
     const edited = await read();
-    expect(edited).toMatchObject({ scopes: updatedScopes, revision: 3, pendingScopes: ["team:write"] });
+    expect(edited).toMatchObject({ scopes: updatedScopes, revision: 3, pendingScopes: [] });
 
     await save({
       scopes: [...edited.scopes, linearScope], expectedRevision: edited.revision,
     });
     const reenabled = await read();
     expect(reenabled).toMatchObject({ scopes: [...updatedScopes, linearScope], revision: 4 });
-    expect(reenabled.pendingScopes).toEqual(["team:write", linearScope]);
+    expect(reenabled.pendingScopes).toEqual([]);
     expect(reenabled.scopes).not.toContain(githubScope);
   } finally {
     await f.cleanup();
@@ -113,7 +113,7 @@ it.skipIf(!url)("renames only the selected connection and preserves policy befor
     expect(permissions.status, await permissions.text()).toBe(200);
     expect((await rename(grantId, "Updated name")).status).toBe(200);
     expect(await clients()).toContainEqual(expect.objectContaining({
-      grantId, clientName: "Updated name", scopes: ["team:read"], revision: 1, pendingScopes: ["team:read"],
+      grantId, clientName: "Updated name", scopes: ["team:read"], revision: 1, pendingScopes: [],
     }));
   } finally {
     await f.cleanup();

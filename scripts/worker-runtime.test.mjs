@@ -115,7 +115,7 @@ describe("local Cloudflare Worker", { concurrency: 2 }, () => {
     await checkHosting(await owner("hosting"));
   });
 
-  test("OAuth consent, device grants and MCP Event delivery", { timeout: 90_000 }, async () => {
+  test("OAuth consent, device grants and retired operations", { timeout: 90_000 }, async () => {
     await checkOAuth(await owner("oauth"));
   });
 });

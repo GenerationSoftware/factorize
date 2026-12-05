@@ -64,7 +64,7 @@ export async function inspectIntegrationAccess(sql: DatabaseClient, tenantId: st
 export async function removeIntegrationAccess(sql: DatabaseClient, tenantId: string, registrationId: string, _impact: AccessSnapshot) {
   const params = [tenantId, registrationId, scopePrefix(registrationId)];
   await sql.query(`UPDATE app.oauth_installations SET selected_scopes=${stripScopes("selected_scopes","$2")},
-      active_scopes=${stripScopes("active_scopes","$2")},legacy_implicit_scopes=${stripScopes("legacy_implicit_scopes","$2")},
+      active_scopes=${stripScopes("active_scopes","$2")},live_scopes=${stripScopes("live_scopes","$2")},legacy_implicit_scopes=${stripScopes("legacy_implicit_scopes","$2")},
       policy_revision=policy_revision+1
     WHERE tenant_id=$1 AND (${scopeMatches("selected_scopes","$2")} OR ${scopeMatches("active_scopes","$2")} OR ${scopeMatches("legacy_implicit_scopes","$2")})`,[tenantId,scopePrefix(registrationId)]);
   await sql.query(`UPDATE app.oauth_installation_issuances SET selected_scopes=${stripScopes("selected_scopes","$2")},

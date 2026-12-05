@@ -13,10 +13,10 @@ ownership and session version are rechecked on service calls.
 | --- | --- |
 | `team:read` | Read team settings |
 | `team:write` | Update team settings |
-| `triggers:read` | Discover Events, Triggers, and stored occurrences |
-| `triggers:write` | Manage Events and Triggers |
 | `integrations:read` | Read integration metadata and provider resources |
 | `integrations:write` | Manage integration connections |
+| `vms:read` | Read workload grants |
+| `vms:edit` | Manage workload grants |
 | `proxy:use` | Use authorized external integration APIs |
 | `apps:manage` | Manage registered applications |
 
@@ -24,13 +24,15 @@ Scopes are independent; write does not imply read. Integration-specific scopes
 are granted separately. Owner-only operations require an interactive browser
 session.
 
-Owners can edit the saved permissions for an existing MCP connection in
-Settings. Removals restrict access immediately; adding scopes requires fresh
-authorization and never increases a previously issued token's scope.
-Workspace permissions marked Default are preselected for new browser
-connections. They do not change existing grants. Reconnecting shows the
-saved selection and distinguishes newly requested permissions; the client
-must include all scopes it wants to retain or add when requesting step-up.
+Edit an MCP connection's permissions in **Clients**. Additions and removals
+apply as soon as you save, using the client's existing credential. When you
+create an API key, you can choose from the same workspace permissions and
+connected integrations. To call an integration through the proxy, select
+both `proxy:use` and the specific integration permission.
+
+Workspace defaults preselect permissions for new browser connections.
+Reconnecting shows the saved selection and distinguishes newly requested
+permissions when you need to replace a credential.
 
 ## OAuth clients
 
